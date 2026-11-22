@@ -18,7 +18,9 @@ from Autodesk.Revit.DB import (
     DetachFromCentralOption,
     ModelPathUtils,
     ExternalFileUtils,
+    BuiltInCategory,
     BuiltInParameter,
+    ElementId,
     View,
     View3D,
     ViewSheet,
@@ -91,9 +93,71 @@ def infer_category(name):
         return "electrical"
     if "struct" in n or "frame" in n or "beam" in n or "column" in n:
         return "structure"
-    if "arch" in n:
+    if "arch" in n or "acp" in n or "facade" in n or "cladding" in n:
         return "architecture"
     return "other"
+
+
+# Hosted openings are often unchecked in framing / ACP 3D views.
+# IFC FilterViewId then drops them, so Uniqube shows solid walls and no W1/D1.
+_OPENING_CATS = (
+    BuiltInCategory.OST_Doors,
+    BuiltInCategory.OST_Windows,
+    BuiltInCategory.OST_CurtainWallPanels,
+    BuiltInCategory.OST_CurtainWallMullions,
+)
+
+
+def _category_id(doc, bic):
+    try:
+        cat = doc.Settings.Categories.get_Item(bic)
+        if cat is not None:
+            return cat.Id
+    except Exception:
+        pass
+    try:
+        return ElementId(bic)
+    except Exception:
+        return None
+
+
+def _reveal_opening_categories(doc, view):
+    """Unhide Doors/Windows on the IFC filter view. Returns (id, was_hidden) to restore."""
+    if view is None or doc is None:
+        return []
+    restore = []
+    for bic in _OPENING_CATS:
+        cid = _category_id(doc, bic)
+        if cid is None:
+            continue
+        try:
+            hidden = view.GetCategoryHidden(cid)
+        except Exception:
+            continue
+        if not hidden:
+            continue
+        try:
+            view.SetCategoryHidden(cid, False)
+            restore.append((cid, True))
+        except Exception:
+            continue
+    if restore:
+        print(
+            "Uniqube: temporarily unhid {} door/window categor(ies) for IFC".format(
+                len(restore)
+            )
+        )
+    return restore
+
+
+def _restore_category_hidden(view, restore):
+    if view is None or not restore:
+        return
+    for cid, hidden in restore:
+        try:
+            view.SetCategoryHidden(cid, hidden)
+        except Exception:
+            continue
 
 
 def _safe_filename(name):
@@ -361,6 +425,25 @@ def _export_primary_doc_to_ifc(
     if not export_name:
         export_name = "model"
 
+    reveal_restore = []
+    if use_view_filter and filter_view is not None:
+        reveal_t = Transaction(doc, "Uniqube reveal openings for IFC")
+        try:
+            reveal_t.Start()
+            reveal_restore = _reveal_opening_categories(doc, filter_view)
+            if reveal_restore:
+                reveal_t.Commit()
+            else:
+                reveal_t.RollBack()
+        except Exception as rex:
+            try:
+                if reveal_t.HasStarted():
+                    reveal_t.RollBack()
+            except Exception:
+                pass
+            print("Uniqube: reveal openings skipped: {}".format(exception_text(rex)))
+            reveal_restore = []
+
     options = _make_ifc_options(filter_view_id=filter_id)
     before = _net_ifc_files(folder)
 
@@ -400,6 +483,18 @@ def _export_primary_doc_to_ifc(
                 t.RollBack()
         except Exception:
             pass
+        if reveal_restore and filter_view is not None:
+            rt = Transaction(doc, "Uniqube restore opening VV")
+            try:
+                rt.Start()
+                _restore_category_hidden(filter_view, reveal_restore)
+                rt.Commit()
+            except Exception:
+                try:
+                    if rt.HasStarted():
+                        rt.RollBack()
+                except Exception:
+                    pass
 
     if not ok:
         raise Exception("IFC export returned False for {}".format(export_name))

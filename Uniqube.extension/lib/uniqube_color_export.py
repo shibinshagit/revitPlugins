@@ -55,6 +55,10 @@ _STRUCT_CATS = [
     BuiltInCategory.OST_StructConnections,
     BuiltInCategory.OST_Walls,
     BuiltInCategory.OST_Floors,
+    BuiltInCategory.OST_Doors,
+    BuiltInCategory.OST_Windows,
+    BuiltInCategory.OST_CurtainWallPanels,
+    BuiltInCategory.OST_CurtainWallMullions,
     BuiltInCategory.OST_GenericModel,
     BuiltInCategory.OST_Assemblies,
 ]

@@ -446,7 +446,9 @@ def _run_publish_inner(t, dialog_title, progress_title, target_label):
         visibility_line = (
             "IFC visibility: only elements visible in\n"
             "  '{}' ({})\n"
-            "(VV / hide-element / view filters apply)\n\n"
+            "(VV / hide-element / view filters apply)\n"
+            "Doors + Windows stay included even if those\n"
+            "categories are hidden in the view.\n\n"
         ).format(ascii_message(filter_view.Name), ascii_message(filter_how))
     else:
         visibility_line = (
