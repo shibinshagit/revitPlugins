@@ -452,27 +452,32 @@ def seated_notches():
           not export._seat_lip_notches(plain, read(ELB), "ELB1")
           and [r["ops"] for r in plain] == untouched)
 
-    print("inclined members are chamfered at both ends")
+    print("only SSMA-S-Truss members are chamfered")
+    braces = ("TTOP3", "TTOP5", "TTOP7", "TTOP9")
     export._chamfer_inclined_ends(records)
     ends = dict((r["label"], [s for name, s in r["ops"] if name == "END_TRUSS"])
                 for r in records)
-    braces = ("TTOP3", "TTOP5", "TTOP7", "TTOP9")
-    check("every brace gets END_TRUSS at both ends, first and last",
-          all(ends[b] == [0.0, r["length"]] and r["ops"][0][0] == "END_TRUSS"
-              and r["ops"][-1][0] == "END_TRUSS"
-              for r in records for b in [r["label"]] if b in braces),
-          dict((b, ends[b]) for b in braces))
-    check("square members get none",
-          all(not ends[label] for label in ends if label not in braces),
-          [label for label in ends if ends[label] and label not in braces])
+    check("wall braces without the truss family stay square",
+          all(not ends[b] for b in braces), dict((b, ends[b]) for b in braces))
+    truss = [r for r in records if r["label"] == "TTOP3"][0]
+    truss["family"] = export.CHAMFER_FAMILY
     export._chamfer_inclined_ends(records)
-    check("running it twice adds nothing",
-          all(len(ends[r["label"]]) == len([1 for n, _s in r["ops"] if n == "END_TRUSS"])
-              for r in records))
+    ends = dict((r["label"], [s for name, s in r["ops"] if name == "END_TRUSS"])
+                for r in records)
+    check("BIMSF-SSMA-S-Truss gets END_TRUSS at both ends, first and last",
+          ends["TTOP3"] == [0.0, truss["length"]]
+          and truss["ops"][0][0] == "END_TRUSS" and truss["ops"][-1][0] == "END_TRUSS",
+          ends["TTOP3"])
+    check("other braces still have none",
+          all(not ends[b] for b in braces if b != "TTOP3"),
+          dict((b, ends[b]) for b in braces if b != "TTOP3"))
+    before_ops = list(truss["ops"])
+    export._chamfer_inclined_ends(records)
+    check("running it twice adds nothing", truss["ops"] == before_ops)
     rt = records_from(preview.parse_program(read(RT)), "")
     before_rt = [list(r["ops"]) for r in rt]
     export._chamfer_inclined_ends(rt)
-    check("RT-1 truss webs already match Vertex: unchanged",
+    check("RT-1 without the family flag is unchanged",
           [r["ops"] for r in rt] == before_rt)
 
     text = export.format_csv("CALIBRATION", records, prefix="BIG5")
@@ -487,6 +492,9 @@ def seated_notches():
     half = brace["flange"] / 2.0
     check("the chamfer is 45 degrees with the set leg",
           abs(nearest - (half - leg)) < 0.01, (nearest, half - leg))
+    plain = [c for c in panel["components"] if c["label"] == "BIG5-TTOP5"][0]
+    check("an un-chamfered brace keeps square ends",
+          len(preview.profile(plain, [])[0]) == 4)
     stud = [c for c in panel["components"] if c["label"] == "BIG5-S2"][0]
     check("a square stud keeps square ends", len(preview.profile(stud, [])[0]) == 4)
 

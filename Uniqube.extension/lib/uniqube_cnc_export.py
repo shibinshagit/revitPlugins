@@ -150,6 +150,13 @@ def _excluded_from_cnc(element):
 _TYPE_NAME_CACHE = {}
 
 
+def _type_element(doc, element):
+    try:
+        return doc.GetElement(element.GetTypeId())
+    except Exception:
+        return None
+
+
 def _type_name(doc, element):
     try:
         from Autodesk.Revit.DB import BuiltInParameter
@@ -159,7 +166,7 @@ def _type_name(doc, element):
         if key in _TYPE_NAME_CACHE:
             return _TYPE_NAME_CACHE[key]
 
-        et = doc.GetElement(type_id)
+        et = _type_element(doc, element)
         if et is None:
             name = ""
         else:
@@ -170,6 +177,17 @@ def _type_name(doc, element):
                 name = (getattr(et, "Name", None) or "").strip()
         _TYPE_NAME_CACHE[key] = name
         return name
+    except Exception:
+        return ""
+
+
+def _family_name(doc, element):
+    """Revit family name, e.g. BIMSF-SSMA-S-Truss."""
+    try:
+        et = _type_element(doc, element)
+        if et is None:
+            return ""
+        return (getattr(et, "FamilyName", None) or "").strip()
     except Exception:
         return ""
 
@@ -255,12 +273,24 @@ def _is_inclined(rec):
     return not _is_level(dx, dy) and not _is_level(dy, dx)
 
 
+# Only this BIMSF family is chamfered at both ends. Wall braces and other
+# sloping C-sections stay square; floor/roof truss webs already get
+# END_TRUSS from build_truss_operations.
+CHAMFER_FAMILY = "BIMSF-SSMA-S-Truss"
+
+
+def _is_chamfer_member(rec):
+    return (rec.get("family") or "").strip().upper() == CHAMFER_FAMILY.upper()
+
+
 def _chamfer_inclined_ends(records):
-    """END_TRUSS at both ends of every inclined member, as Vertex BD writes
-    on truss webs: the machine chamfers the end corners so they clear the
-    member they land on."""
+    """END_TRUSS at both ends of inclined BIMSF-SSMA-S-Truss members only.
+
+    The machine chamfers those end corners so they clear the member they
+    land on. Other inclined framing (wall braces, straps) is left square.
+    """
     for rec in records:
-        if _is_inclined(rec) and not _is_flat_strap(rec):
+        if _is_inclined(rec) and _is_chamfer_member(rec) and not _is_flat_strap(rec):
             ops = list(rec["ops"]) + [(OP_END_TRUSS, 0.0), (OP_END_TRUSS, rec["length"])]
             rec["ops"] = _finish_operations(ops, rec["length"])
 
@@ -542,6 +572,7 @@ def build_member_records(doc, members):
                 "id": el.Id.IntegerValue,
                 "label": _label_of(el),
                 "section": _type_name(doc, el),
+                "family": _family_name(doc, el),
                 "role": role,
                 "qty": 1,
                 "length": length,
