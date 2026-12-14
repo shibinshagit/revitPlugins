@@ -88,6 +88,40 @@ def noggin_ends_on_stud():
           track["ops"])
 
 
+def free_member_no_end_swage():
+    print("a member that joins nothing gets no end swage")
+    # WB-2 style: a stud beside the frame, not touching the tracks.
+    depth = 91.95
+    frame = [
+        {"id": 1, "label": "E1", "role": "EV", "orient": "INVERTED", "section": "362S162-54(50)",
+         "x0": 20.0, "y0": 20.0, "x1": 20.0, "y1": 760.0, "length": 740.0,
+         "depth": depth, "vertical": True, "brace": False, "ops": []},
+        {"id": 2, "label": "E2", "role": "EV", "orient": "NORMAL", "section": "362S162-54(50)",
+         "x0": 440.0, "y0": 20.0, "x1": 440.0, "y1": 760.0, "length": 740.0,
+         "depth": depth, "vertical": True, "brace": False, "ops": []},
+        {"id": 3, "label": "TBOT1", "role": "TBOT", "orient": "NORMAL", "section": "362S162-54(50)",
+         "x0": 0.0, "y0": 20.0, "x1": 460.0, "y1": 20.0, "length": 460.0,
+         "depth": depth, "vertical": False, "brace": False, "ops": []},
+        {"id": 4, "label": "TTOP1", "role": "TTOP", "orient": "INVERTED", "section": "362S162-54(50)",
+         "x0": 0.0, "y0": 760.0, "x1": 460.0, "y1": 760.0, "length": 460.0,
+         "depth": depth, "vertical": False, "brace": False, "ops": []},
+        {"id": 5, "label": "S1", "role": "SV", "orient": "INVERTED", "section": "362S162-54(50)",
+         "x0": 600.0, "y0": 100.0, "x1": 600.0, "y1": 654.0, "length": 554.0,
+         "depth": depth, "vertical": True, "brace": False, "ops": []},
+    ]
+    crossings = export.find_crossings(frame)
+    for rec in frame:
+        rec["ops"] = export.build_operations(rec, crossings[rec["id"]])
+    by = dict((r["label"], r) for r in frame)
+    check("free S1: no SWAGE at all", not named(by["S1"], "SWAGE"), by["S1"]["ops"])
+    check("free S1: no DIMPLE either (nothing joins it)",
+          not named(by["S1"], "DIMPLE"), by["S1"]["ops"])
+    check("end studs that butt the tracks keep their end SWAGE",
+          export.SWAGE_END_OFFSET in named(by["E1"], "SWAGE")
+          and round(by["E1"]["length"] - export.SWAGE_END_OFFSET, 2) in named(by["E1"], "SWAGE"),
+          by["E1"]["ops"])
+
+
 def stud_ends_on_noggin():
     print("a stud ending on a noggin is notched on the side it comes in")
     ilb = panel("ILB18_362S162-54(50)_.csv", "ILB18")
@@ -143,6 +177,7 @@ def flat_straps():
 
 if __name__ == "__main__":
     noggin_ends_on_stud()
+    free_member_no_end_swage()
     stud_ends_on_noggin()
     flat_straps()
     print("")

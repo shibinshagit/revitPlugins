@@ -17,7 +17,8 @@ floor trusses fall back to Comments (BottomChord, TopChord, Web, Support).
 
 Tooling is derived from member-to-member crossings, not fixed guesses:
   * DIMPLE on both members at every crossing (fastener position)
-  * SWAGE at SWAGE_END_OFFSET from each end of every non-track member
+  * SWAGE at SWAGE_END_OFFSET only at an end that butts into another
+    member (usually a track); free members get none
   * Track  x vertical crossing  -> track gets LIP NOTCH
   * Stud   x horizontal infill  -> stud gets SWAGE, infill gets
                                   WEB NOTCH + LIP NOTCH, also where the
@@ -833,15 +834,18 @@ def build_operations(member, crossings_for_member, openings_for_member=None):
     if _is_flat_strap(member):
         return ops
 
-    # Members that butt into others are swaged near both ends so the
-    # connection lies flat. Tracks run edge to edge and are not swaged,
-    # nor is a noggin end that runs across a stud (it is notched there).
+    # End swage only where this member butts into another (usually a
+    # track), so the connection nests flat. A free member that joins
+    # nothing, a track, or a noggin end that runs across a stud gets none.
     if not _rec_is_track(member) and length > 2 * SWAGE_END_OFFSET:
-        through = [c["station"] for c in crossings_for_member if c.get("at_end")]
-        if not any(s < 0.5 * length for s in through):
-            ops.append((OP_SWAGE, SWAGE_END_OFFSET))
-        if not any(s >= 0.5 * length for s in through):
-            ops.append((OP_SWAGE, length - SWAGE_END_OFFSET))
+        for crossing in crossings_for_member:
+            if crossing["joint"] != "butt":
+                continue
+            station = crossing["station"]
+            if station <= _end_tolerance(member):
+                ops.append((OP_SWAGE, SWAGE_END_OFFSET))
+            elif station >= length - _end_tolerance(member):
+                ops.append((OP_SWAGE, length - SWAGE_END_OFFSET))
 
     for crossing in crossings_for_member:
         station = crossing["station"]
