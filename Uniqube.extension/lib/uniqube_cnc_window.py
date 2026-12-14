@@ -311,6 +311,7 @@ class CncPreviewWindow(object):
         self._cache = {}
         self._cache_job = None
         self._current = None  # index of the unit in the viewer
+        self._profile_filter = ""  # "", "92" or "152"
         self._entry_now = None
         self._selected = None  # component index
         self._selected_op = None
@@ -393,6 +394,9 @@ class CncPreviewWindow(object):
         self.checked_count = find("CheckedCount")
         self.search_box = find("SearchBox")
         self.search_hint = find("SearchHint")
+        self.profile_all = find("ProfileAll")
+        self.profile_92 = find("Profile92")
+        self.profile_152 = find("Profile152")
         self.unit_list = find("UnitList")
         self.check_all_button = find("CheckAllButton")
         self.uncheck_all_button = find("UncheckAllButton")
@@ -466,6 +470,9 @@ class CncPreviewWindow(object):
         self.folder_button.Click += guard(self._on_change_folder)
 
         self.search_box.TextChanged += guard(self._on_search)
+        self.profile_all.Click += guard(lambda s, e: self._set_profile_filter(""))
+        self.profile_92.Click += guard(lambda s, e: self._set_profile_filter("92"))
+        self.profile_152.Click += guard(lambda s, e: self._set_profile_filter("152"))
         self.unit_list.SelectionChanged += guard(self._on_unit_selected)
         self.unit_list.AddHandler(
             ButtonBase.ClickEvent, RoutedEventHandler(guard(self._on_list_click))
@@ -615,6 +622,7 @@ class CncPreviewWindow(object):
                 ("Checked", Boolean),
                 ("Name", String),
                 ("Members", String),
+                ("Profile", String),
                 ("Status", String),
             ]
         )
@@ -627,11 +635,13 @@ class CncPreviewWindow(object):
                     unit.get("name") in checked,
                     u"{}".format(unit.get("name") or ""),
                     "({} member{})".format(count, "" if count == 1 else "s"),
+                    u"{}".format(unit.get("profile") or ""),
                     "",
                 ],
             )
         self._unit_view = self._unit_table.DefaultView
         self.unit_list.ItemsSource = self._unit_view
+        self._apply_unit_filter()
 
     def _unit_row(self, index):
         return self._unit_table.Rows[index]
@@ -659,7 +669,13 @@ class CncPreviewWindow(object):
 
     def _update_checked_count(self):
         count = len(self._checked_indexes())
-        self.checked_count.Text = "{} of {} ticked".format(count, len(self._units))
+        shown = len(self._visible_rows())
+        if self._profile_filter:
+            self.checked_count.Text = "{} of {} ticked · {} × {} shown".format(
+                count, len(self._units), shown, self._profile_filter
+            )
+        else:
+            self.checked_count.Text = "{} of {} ticked".format(count, len(self._units))
         self.export_button.Content = (
             "Export {} program{}".format(count, "" if count == 1 else "s")
             if count
@@ -671,17 +687,31 @@ class CncPreviewWindow(object):
         else:
             self._status("")
 
+    def _set_profile_filter(self, profile):
+        """Show All, 92 or 152. Only one coil profile at a time on the line."""
+        self._profile_filter = profile or ""
+        self.profile_all.IsChecked = not self._profile_filter
+        self.profile_92.IsChecked = self._profile_filter == "92"
+        self.profile_152.IsChecked = self._profile_filter == "152"
+        self._apply_unit_filter()
+        self._update_checked_count()
+
     def _on_search(self, sender, args):
-        text = self.search_box.Text.strip()
         self.search_hint.Visibility = (
             Visibility.Collapsed if self.search_box.Text else Visibility.Visible
         )
+        self._apply_unit_filter()
+
+    def _apply_unit_filter(self):
+        text = self.search_box.Text.strip()
+        parts = []
+        if text:
+            parts.append("Name LIKE '%{}%'".format(_like_escape(text)))
+        if self._profile_filter:
+            parts.append("Profile = '{}'".format(self._profile_filter))
         self._syncing = True
         try:
-            self._unit_view.RowFilter = (
-                "Name LIKE '%{}%'".format(_like_escape(text)) if text else ""
-            )
-            # Keep the previewed unit highlighted when it is still listed.
+            self._unit_view.RowFilter = " AND ".join(parts)
             if self._current is not None:
                 item = self._row_view(self._current)
                 if item is not None:
@@ -867,6 +897,7 @@ class CncPreviewWindow(object):
             return
 
         program = entry["program"]
+        self._stamp_unit_profile(entry)
         self.view_subtitle.Text = entry["filename"]
         self.empty_text.Visibility = Visibility.Collapsed
         self._box = preview.bounds(program["components"])
@@ -1091,6 +1122,28 @@ class CncPreviewWindow(object):
         if 0 <= index < len(components):
             return components[index]
         return None
+
+    def _stamp_unit_profile(self, entry):
+        """Fill the list tag from the program when Revit did not stamp it."""
+        import uniqube_cnc_export as export
+
+        unit = entry.get("unit") or {}
+        index = entry.get("index")
+        if index is None or unit.get("profile"):
+            return
+        program = entry.get("program") or {}
+        tag = ""
+        for comp in program.get("components") or []:
+            tag = export.profile_tag_from_section(comp.get("section"))
+            if tag:
+                break
+        if not tag:
+            return
+        unit["profile"] = tag
+        row = self._unit_row(index)
+        row["Profile"] = tag
+        self._apply_unit_filter()
+        self._update_checked_count()
 
     def _fill_member(self):
         comp = self._component()

@@ -281,10 +281,11 @@
         </Style>
 
         <DataTemplate x:Key="UnitRow">
-            <Grid Height="34">
+            <Grid Height="36">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
@@ -297,11 +298,29 @@
                          Text="{Binding Members, Mode=OneWay}" FontSize="11.5"
                          Foreground="{StaticResource Muted}"/>
                 </TextBlock>
-                <Ellipse x:Name="Dot" Grid.Column="2" Width="8" Height="8" Margin="6,0,2,0"
+                <Border x:Name="ProfileTag" Grid.Column="2" CornerRadius="3" Padding="6,1"
+                        Margin="6,0,2,0" VerticalAlignment="Center" Visibility="Collapsed"
+                        Background="#FFE8EDF3" ToolTip="Roll former profile">
+                    <TextBlock x:Name="ProfileText" Text="{Binding Profile, Mode=OneWay}"
+                               FontSize="11" FontWeight="SemiBold" Foreground="#FF4B5563"/>
+                </Border>
+                <Ellipse x:Name="Dot" Grid.Column="3" Width="8" Height="8" Margin="6,0,2,0"
                          Fill="Transparent" VerticalAlignment="Center"/>
-                <Button Grid.Column="3" Style="{StaticResource EyeButton}"/>
+                <Button Grid.Column="4" Style="{StaticResource EyeButton}"/>
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Profile}" Value="92">
+                    <Setter TargetName="ProfileTag" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="ProfileTag" Property="Background" Value="#FFE8F1FF"/>
+                    <Setter TargetName="ProfileText" Property="Foreground" Value="#FF1D4ED8"/>
+                    <Setter TargetName="ProfileTag" Property="ToolTip" Value="92 mm profile"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Profile}" Value="152">
+                    <Setter TargetName="ProfileTag" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="ProfileTag" Property="Background" Value="#FFFFF0E4"/>
+                    <Setter TargetName="ProfileText" Property="Foreground" Value="#FFC2410C"/>
+                    <Setter TargetName="ProfileTag" Property="ToolTip" Value="152 mm profile"/>
+                </DataTrigger>
                 <DataTrigger Binding="{Binding Status}" Value="ok">
                     <Setter TargetName="Dot" Property="Fill" Value="#FF16A34A"/>
                     <Setter TargetName="Dot" Property="ToolTip" Value="Program checks passed"/>
@@ -506,12 +525,27 @@
                                    VerticalAlignment="Center"/>
                     </Grid>
 
-                    <Grid Grid.Row="1" Margin="12,0,12,10">
-                        <TextBox x:Name="SearchBox" Style="{StaticResource SearchBox}"/>
-                        <TextBlock x:Name="SearchHint" Text="Search panels" Margin="10,0,0,0"
-                                   Foreground="#FF9CA3AF" VerticalAlignment="Center"
-                                   IsHitTestVisible="False"/>
-                    </Grid>
+                    <StackPanel Grid.Row="1" Margin="12,0,12,10">
+                        <Grid>
+                            <TextBox x:Name="SearchBox" Style="{StaticResource SearchBox}"/>
+                            <TextBlock x:Name="SearchHint" Text="Search panels" Margin="10,0,0,0"
+                                       Foreground="#FF9CA3AF" VerticalAlignment="Center"
+                                       IsHitTestVisible="False"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <TextBlock Text="PROFILE" Style="{StaticResource Caption}"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <ToggleButton x:Name="ProfileAll" Content="All" IsChecked="True"
+                                          Style="{StaticResource Chip}"
+                                          ToolTip="Show every panel and truss"/>
+                            <ToggleButton x:Name="Profile92" Content="92"
+                                          Style="{StaticResource Chip}"
+                                          ToolTip="Show 92 mm profile only (one coil at a time)"/>
+                            <ToggleButton x:Name="Profile152" Content="152" Margin="0"
+                                          Style="{StaticResource Chip}"
+                                          ToolTip="Show 152 mm profile only (one coil at a time)"/>
+                        </StackPanel>
+                    </StackPanel>
 
                     <Border Grid.Row="2" BorderBrush="{StaticResource LineSoft}" BorderThickness="0,1,0,1">
                         <ListBox x:Name="UnitList" BorderThickness="0" Background="Transparent"
@@ -539,7 +573,7 @@
                                 ToolTip="Reads the panels and trusses from the model again and rebuilds what is shown"/>
                         <TextBlock x:Name="VerifyText" Foreground="{StaticResource Muted}"
                                    FontSize="11.5" Margin="1,7,0,0" TextWrapping="Wrap"
-                                   Text="Click the eye to see a program. Tick the ones to export."/>
+                                   Text="Filter 92 or 152 for one coil. Click the eye to preview. Tick the ones to export."/>
                     </StackPanel>
                 </Grid>
             </Border>

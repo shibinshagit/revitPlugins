@@ -45,6 +45,7 @@ from System.Windows.Media.Imaging import (
 )
 from System.Windows.Threading import DispatcherPriority
 
+import uniqube_cnc_export as export
 import uniqube_cnc_files as files
 import uniqube_cnc_preview as preview
 import uniqube_cnc_window as cnc_window
@@ -64,14 +65,27 @@ def check(label, condition, detail=""):
 ELB = Path.Combine(SAMPLES, "ELB-1_600S162-54(50)_.csv")
 RT = Path.Combine(SAMPLES, "RT-1_362S162-54(50)_.csv")
 
+
+def _profile_from_csv(path):
+    name = Path.GetFileName(path)
+    for part in name.replace(".csv", "").split("_"):
+        tag = export.profile_tag_from_section(part)
+        if tag:
+            return tag
+    return ""
+
+
 UNITS = [
-    {"name": "ELB-1", "members": [None] * 7, "csv": ELB, "revit": True},
-    {"name": "RT-1", "members": [None] * 47, "csv": RT},
-    {"name": "ELB-2", "members": [None] * 7, "csv": ELB, "damage": True},
+    {"name": "ELB-1", "members": [None] * 7, "csv": ELB, "revit": True,
+     "profile": _profile_from_csv(ELB)},
+    {"name": "RT-1", "members": [None] * 47, "csv": RT, "profile": _profile_from_csv(RT)},
+    {"name": "ELB-2", "members": [None] * 7, "csv": ELB, "damage": True,
+     "profile": _profile_from_csv(ELB)},
     {"name": "WP-9", "members": [], "fail": True},
 ]
 for number in range(3, 30):
-    UNITS.append({"name": "ELB-{}".format(number), "members": [None] * 7, "csv": ELB})
+    UNITS.append({"name": "ELB-{}".format(number), "members": [None] * 7, "csv": ELB,
+                  "profile": _profile_from_csv(ELB)})
 
 CALLS = []
 
@@ -333,6 +347,21 @@ check("Check All ticks only what is listed", window._checked_indexes() == [0, 1]
 window.search_box.Text = ""
 settle()
 check("clearing search restores the list", window.unit_list.Items.Count == len(UNITS))
+check("ELB rows are tagged 152", window._unit_row(0)["Profile"] == "152")
+check("RT-1 is tagged 92", window._unit_row(1)["Profile"] == "92")
+window._set_profile_filter("92")
+settle()
+check("92 filter shows only the 92 panel", window.unit_list.Items.Count == 1
+      and window._visible_rows()[0]["Name"] == "RT-1", window.unit_list.Items.Count)
+window._set_profile_filter("152")
+settle()
+check("152 filter hides the 92 panel",
+      all(row["Profile"] == "152" for row in window._visible_rows())
+      and window.unit_list.Items.Count == len(UNITS) - 2, window.unit_list.Items.Count)
+shot("07b_profile_152")
+window._set_profile_filter("")
+settle()
+check("All restores every panel", window.unit_list.Items.Count == len(UNITS))
 window._set_visible_checks(None)
 check("Toggle All inverts", len(window._checked_indexes()) == len(UNITS) - 2)
 window._set_visible_checks(False)

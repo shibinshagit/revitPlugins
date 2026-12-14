@@ -209,6 +209,53 @@ def _web_depth_mm(doc, element):
     return 0.0
 
 
+# XHH line runs 92 and 152 profiles only. Tags match the web depth class.
+PROFILE_92 = "92"
+PROFILE_152 = "152"
+
+
+def profile_tag_from_depth(mm):
+    """Machine profile class for a web depth in mm: '92', '152', or ''."""
+    try:
+        depth = float(mm or 0.0)
+    except (TypeError, ValueError):
+        return ""
+    if 80.0 <= depth <= 110.0:
+        return PROFILE_92
+    if 140.0 <= depth <= 165.0:
+        return PROFILE_152
+    return ""
+
+
+def profile_tag_from_section(section):
+    """Machine profile class from a section name (C92-38-1.5, 362S162-54)."""
+    text = section or ""
+    metric = re.match(r"^\s*C\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE)
+    if metric:
+        return profile_tag_from_depth(float(metric.group(1)))
+    imperial = re.match(r"^\s*(\d{3})\s*[Ss]", text)
+    if imperial:
+        return profile_tag_from_depth(int(imperial.group(1)) / 100.0 * 25.4)
+    return ""
+
+
+def unit_profile_tag(doc, unit):
+    """Dominant C-section profile of a panel/truss: '92', '152', or ''."""
+    counts = {}
+    for el in unit.get("members") or []:
+        section = _type_name(doc, el)
+        if _FLAT_STRAP_RE.match(section or ""):
+            continue
+        tag = profile_tag_from_section(section) or profile_tag_from_depth(
+            _web_depth_mm(doc, el)
+        )
+        if tag:
+            counts[tag] = counts.get(tag, 0) + 1
+    if not counts:
+        return ""
+    return max(counts, key=counts.get)
+
+
 def _curve_ends(element):
     loc = element.Location
     if loc is None or not hasattr(loc, "Curve") or loc.Curve is None:
@@ -394,6 +441,7 @@ def collect_cnc_units(doc):
                 "name": asm.Name or asm.AssemblyTypeName or "Assembly",
                 "members": members,
                 "source": "assembly",
+                "profile": unit_profile_tag(doc, {"members": members}),
             }
         )
         for el in members:
@@ -417,7 +465,12 @@ def collect_cnc_units(doc):
     for name, members in by_container.items():
         if not _has_reference_member(doc, members):
             continue
-        units.append({"name": name, "members": members, "source": "panel"})
+        units.append({
+            "name": name,
+            "members": members,
+            "source": "panel",
+            "profile": unit_profile_tag(doc, {"members": members}),
+        })
 
     units.sort(key=lambda u: _natural_key(u["name"]))
     return units

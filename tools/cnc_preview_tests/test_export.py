@@ -175,11 +175,24 @@ def flat_straps():
           preview.seated_punches(tbot, index, components) is None)
 
 
+def profile_tags():
+    print("profile tags for the 92 / 152 filter")
+    check("362S section is 92", export.profile_tag_from_section("362S162-54(50)") == "92")
+    check("600S section is 152", export.profile_tag_from_section("600S162-54(50)") == "152")
+    check("metric C92 is 92", export.profile_tag_from_section("C92-38-1.5") == "92")
+    check("metric C152 is 152", export.profile_tag_from_section("C152-38-1.2") == "152")
+    check("a flat strap has no profile tag",
+          export.profile_tag_from_section("FS100x1.5") == "")
+    check("91.95 mm depth is 92", export.profile_tag_from_depth(91.95) == "92")
+    check("152.4 mm depth is 152", export.profile_tag_from_depth(152.4) == "152")
+
+
 if __name__ == "__main__":
     noggin_ends_on_stud()
     free_member_no_end_swage()
     stud_ends_on_noggin()
     flat_straps()
+    profile_tags()
     print("")
     print("FAILURES: {}".format(len(FAILURES)))
     sys.exit(1 if FAILURES else 0)
