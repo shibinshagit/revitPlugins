@@ -182,9 +182,10 @@ def profiles():
           all(abs(p[1]) < 0.01 for p in web), web)
     seated = [b for b in preview.cuts(tbot, others=program["components"])
               if b["name"] == "LIP NOTCH" and b["t0"] < 536.0 < b["t1"]][0]
-    check("a square stud's notch is the stud plus clearance",
-          abs(seated["t0"] - (536.0 - flange / 2.0 - preview.NOTCH_CLEARANCE_MM)) < 0.05
-          and abs(seated["t1"] - (536.0 + flange / 2.0 + preview.NOTCH_CLEARANCE_MM)) < 0.05,
+    punch = preview.LIP_NOTCH_PUNCH_MM
+    check("a square stud's notch is one punch centred on it",
+          abs(seated["t0"] - (536.0 - punch / 2.0)) < 0.05
+          and abs(seated["t1"] - (536.0 + punch / 2.0)) < 0.05,
           (seated["t0"], seated["t1"]))
 
     swages = [b for b in preview.cuts(stud) if b["name"] == "SWAGE"]
@@ -220,12 +221,12 @@ def profiles():
           first - 6.0 < joint["t0"] < first - preview.NOTCH_CLEARANCE_MM + 0.01,
           (joint["t0"], first))
     check("and ends clear of the vertical web's far side",
-          abs(joint["t1"] - (616.12 + preview.NOTCH_CLEARANCE_MM)) < 0.05, joint["t1"])
+          joint["t1"] >= 616.12 + preview.NOTCH_CLEARANCE_MM, joint["t1"])
     stud_notch = [b for b in preview.cuts(tbot) if b["name"] == "LIP NOTCH"
                   and b["t0"] < 536.0 < b["t1"]][0]
     check("a notch leaves clearance either side of the stud",
-          abs(stud_notch["t0"] - (536.0 - flange / 2.0 - preview.NOTCH_CLEARANCE_MM)) < 0.01
-          and abs(stud_notch["t1"] - (536.0 + flange / 2.0 + preview.NOTCH_CLEARANCE_MM)) < 0.01,
+          stud_notch["t0"] <= 536.0 - flange / 2.0 - preview.NOTCH_CLEARANCE_MM
+          and stud_notch["t1"] >= 536.0 + flange / 2.0 + preview.NOTCH_CLEARANCE_MM,
           (stud_notch["t0"], stud_notch["t1"]))
     outer0, outer1, inner1, inner0 = preview.band_polygon(chord, joint)
     check("both ends of the cut are square, not leaning",
@@ -378,7 +379,8 @@ def records_from(program, prefix):
 
 
 def seated_notches():
-    """A lip notch slides to sit centred on a brace passing through it."""
+    """A lip notch sits centred on a brace passing through it, punched as
+    many times as it takes to clear the brace."""
     import uniqube_cnc_export as export
 
     print("lip notches seat sloping members")
@@ -398,33 +400,49 @@ def seated_notches():
     def dimples(ops):
         return [s for name, s in ops if name == "DIMPLE"]
 
-    check("the operation count stays the same",
-          all(len(after[k]) == len(before[k]) for k in after))
+    def others(ops):
+        return [op for op in ops if op[0] != "LIP NOTCH"]
+
+    check("only lip notches are added", all(others(after[k]) == others(before[k])
+                                            and len(notches(after[k])) >= len(notches(before[k]))
+                                            for k in after))
     check("dimples stay where they were", all(dimples(after[k]) == dimples(before[k])
                                               for k in after))
-    # Two braces meet at E1's mid-height in a V: their notches spread apart.
-    old, new = notches(before["E1"]), notches(after["E1"])
-    check("E1: each brace notch moves toward where the brace sits in the lips",
-          len(new) == 2 and 5.0 < old[0] - new[0] < 20.0 and 5.0 < new[1] - old[1] < 20.0,
-          (old, new))
+    # Two braces meet at E1's mid-height in a V; each crosses the lips over
+    # more than one punch, so each notch is punched twice.
+    new = notches(after["E1"])
+    check("E1: each brace notch is punched twice", len(new) == 4, new)
 
     panel = preview.parse_program(export.format_csv("CALIBRATION", records, prefix="BIG5"))
     members = dict((c["label"], c) for c in panel["components"])
     end = members["BIG5-E1"]
+    reach = preview.LIP_NOTCH_PUNCH_MM
     lip_x = preview.offset_point(end, 0.0, end["flange"] / 2.0)[0]
     deep_x = preview.offset_point(end, 0.0, end["flange"] / 2.0 - preview.LIP_RETURN_MM)[0]
-    for label, station in zip(("BIG5-TTOP5", "BIG5-TTOP3"), new):
+    cut = [b for b in preview.cuts(end, others=panel["components"]) if b["name"] == "LIP NOTCH"]
+    for label, punches in zip(("BIG5-TTOP5", "BIG5-TTOP3"), (new[:2], new[2:])):
         corners = preview.outline(members[label])
         ys = []
         for a, b in ((corners[0], corners[1]), (corners[3], corners[2])):
             for x in (lip_x, deep_x):
                 ys.append(a[1] + (x - a[0]) * (b[1] - a[1]) / (b[0] - a[0]) - end["y0"])
-        check(label + ": its notch on E1 is centred on it",
-              abs(station - (min(ys) + max(ys)) / 2.0) < 0.05, (station, ys))
-    cut = [b for b in preview.cuts(end, others=panel["components"]) if b["name"] == "LIP NOTCH"]
-    check("the notch keeps its width",
-          all(abs(b["t1"] - b["t0"] - end["flange"] - 2 * preview.NOTCH_CLEARANCE_MM) < 0.05
-              for b in cut), [(b["t0"], b["t1"]) for b in cut])
+        low, high = min(ys), max(ys)
+        check(label + ": its punches on E1 are centred on it",
+              abs(sum(punches) / 2.0 - (low + high) / 2.0) < 0.05, (punches, ys))
+        check(label + ": the punches overlap and reach past both sides",
+              punches[1] - punches[0] <= reach
+              and punches[0] - reach / 2.0 < low - preview.NOTCH_CLEARANCE_MM
+              and punches[1] + reach / 2.0 > high + preview.NOTCH_CLEARANCE_MM,
+              (punches, low, high))
+        check(label + ": the drawn cut clears it",
+              any(b["t0"] < low and b["t1"] > high for b in cut),
+              [(b["t0"], b["t1"]) for b in cut])
+
+    # A track a brace lands on: the punch repeats across the brace.
+    for label in ("TBOT1", "TTOP1"):
+        added = len(notches(after[label])) - len(notches(before[label]))
+        check(label + ": one extra punch where each brace lands", added == 2,
+              (notches(before[label]), notches(after[label])))
 
     # A wall of square studs is left exactly as it was.
     elb = preview.parse_program(read(ELB))

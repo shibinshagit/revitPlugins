@@ -749,6 +749,10 @@
                             <TextBlock Text="OPERATIONS OF THE SELECTED MEMBER"
                                        Style="{StaticResource Caption}" VerticalAlignment="Center"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="RollformButton" Content="&#x25B6;  Play roll forming"
+                                        Style="{StaticResource SecondaryButton}" Height="24"
+                                        FontSize="11.5" IsEnabled="False" Margin="0,0,6,0"
+                                        ToolTip="Watch this member punched, roll formed and cut on the line, in 3D"/>
                                 <Button x:Name="ZoomMemberButton" Content="Zoom to member"
                                         Style="{StaticResource SecondaryButton}" Height="24"
                                         FontSize="11.5" IsEnabled="False"/>

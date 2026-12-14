@@ -39,6 +39,11 @@ _SECTION_RE = re.compile(r"^\s*\d{3,4}\s*[A-Za-z]+\s*(\d{3})\s*-")
 _STRAP_RE = re.compile(r"^\s*FS\s*(\d+(?:\.\d+)?)\s*[xX]")
 
 
+def is_flat_strap(comp):
+    """A BIMSF flat strap (FS100x1.5): a flat bar, not a C section."""
+    return bool(_STRAP_RE.match(comp.get("section") or ""))
+
+
 def fmt(value):
     """Two decimals, the way the CSV writes numbers."""
     text = "{:.2f}".format(round(value + 1e-9, 2))
@@ -322,6 +327,12 @@ LIP_RETURN_MM = 12.7
 TRUSS_LIP_OFFSETS = (19.13, 36.58)
 # Notches are drawn this much wider each side than the member they seat.
 NOTCH_CLEARANCE_MM = 2.0
+# Length along the member of one notch punch: the XHH-C92-152-254
+# rollformer cuts 55 mm on both the 92 and the 152 profile. A web notch
+# takes the web out across its full width over that length, so a crossing
+# member passes through between the flanges.
+LIP_NOTCH_PUNCH_MM = 55.0
+WEB_NOTCH_PUNCH_MM = 55.0
 # END_TRUSS: drawn as a 45 degree chamfer this long on each end corner.
 END_CHAMFER_MM = 12.7
 
@@ -372,6 +383,9 @@ def _seated(comp, band, others):
     for other in others:
         if other["index"] == comp["index"] or other["span"] <= 0.0:
             continue
+        # A flat strap is fixed over the face of the frame and seats nothing.
+        if is_flat_strap(other):
+            continue
         # Members alongside this one (sliders, doubled chords) seat nothing.
         if abs(other["ux"] * mx + other["uy"] * my) < 0.2:
             continue
@@ -419,10 +433,11 @@ def _footprint(comp, band, seat):
     return min(stations), max(stations)
 
 
-def seated_station(comp, op_index, others):
-    """Station that centres a lip notch on the sloping member passing
-    through it, or None when that member is square to this one or absent.
-    The notch keeps its width; only its position changes."""
+def _sloping_seat(comp, op_index, others):
+    """(footprint, seat, slope) for the sloping member passing through a
+    lip notch, or None when that member is square to this one or absent.
+    ``slope`` is the cosine between the seat and the notch's inward
+    direction."""
     flange = comp["flange"]
     s = comp["ops"][op_index]["station"]
     band = _band("lip", s - flange / 2.0, s + flange / 2.0,
@@ -434,20 +449,58 @@ def seated_station(comp, op_index, others):
     if seat is None:
         return None
     mx, my = _inward(comp, "lip")
-    if abs(seat["ux"] * mx + seat["uy"] * my) > 0.995:
+    slope = abs(seat["ux"] * mx + seat["uy"] * my)
+    if slope > 0.995:
         return None
     found = _footprint(comp, band, seat)
     if found is None:
         return None
+    return found, seat, slope
+
+
+def seated_station(comp, op_index, others):
+    """Station that centres a lip notch on the sloping member passing
+    through it, or None when that member is square to this one or absent."""
+    seated = _sloping_seat(comp, op_index, others)
+    if seated is None:
+        return None
+    found = seated[0]
     return max(0.0, min(comp["span"], (found[0] + found[1]) / 2.0))
+
+
+def seated_punches(comp, op_index, others):
+    """Stations of the lip punches that clear the sloping member passing
+    through a lip notch, or None when that member is square to this one or
+    absent.
+
+    One punch cuts LIP_NOTCH_PUNCH_MM. An inclined member crosses the lips
+    over a longer run, so the punch repeats, overlapping, spread evenly
+    from one side of that run to the other, until the member and
+    NOTCH_CLEARANCE_MM (square to its own side) are cut clear."""
+    seated = _sloping_seat(comp, op_index, others)
+    if seated is None:
+        return None
+    found, _seat, slope = seated
+    span = comp["span"]
+    gap = NOTCH_CLEARANCE_MM / max(slope, 0.2)
+    low = max(0.0, found[0] - gap)
+    high = min(span, found[1] + gap)
+    reach = LIP_NOTCH_PUNCH_MM
+    need = high - low
+    if need <= reach + 0.01:
+        return [max(0.0, min(span, (found[0] + found[1]) / 2.0))]
+    count = int(math.ceil(need / reach - 1e-6))
+    first, last = low + reach / 2.0, high - reach / 2.0
+    step = (last - first) / (count - 1)
+    return [first + step * i for i in range(count)]
 
 
 def cuts(comp, min_inset=0.0, others=None):
     """Bands of each long edge that the tooling cuts away or presses in.
 
     Each band is {edge: "lip"|"web", t0, t1, depth, op_index, name} in mm
-    along and across the member. Notches are square-sided and one flange
-    wide plus NOTCH_CLEARANCE_MM each side, centred on the station, except
+    along and across the member. A notch is one punch (LIP_NOTCH_PUNCH_MM
+    or WEB_NOTCH_PUNCH_MM) centred on its station, except
     a sloping web's pair on a truss chord: each of those runs from its
     station back toward the joint dimple, which is where the web crosses
     the lips. With ``others`` (the rest of the program) such a pair
@@ -470,15 +523,18 @@ def cuts(comp, min_inset=0.0, others=None):
         if name in ("LIP NOTCH", "WEB NOTCH"):
             edge = "lip" if name == "LIP NOTCH" else "web"
             lean = _lean(op["station"], dimples) if name == "LIP NOTCH" else 0
+            punched = lean == 0
+            punch = LIP_NOTCH_PUNCH_MM if name == "LIP NOTCH" else WEB_NOTCH_PUNCH_MM
             if lean > 0:
                 t0, t1 = s - flange, s
             elif lean < 0:
                 t0, t1 = s, s + flange
             else:
-                t0, t1 = s - flange / 2.0, s + flange / 2.0
+                t0, t1 = s - punch / 2.0, s + punch / 2.0
             band = _band(edge, t0, t1, notch_depth, index, name, span)
             if band is not None:
                 band["paired"] = lean != 0
+                band["punched"] = punched
             out.append(band)
         elif name == "SWAGE":
             if s <= flange:
@@ -494,6 +550,8 @@ def cuts(comp, min_inset=0.0, others=None):
         if band["name"] not in NOTCHES:
             continue
         paired = band.pop("paired", False)
+        if band.pop("punched", False):
+            continue
         seat = _seated(comp, band, others) if others and paired else None
         found = _footprint(comp, band, seat) if seat is not None else None
         gap = NOTCH_CLEARANCE_MM

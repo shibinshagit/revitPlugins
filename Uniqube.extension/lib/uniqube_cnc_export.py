@@ -19,9 +19,11 @@ Tooling is derived from member-to-member crossings, not fixed guesses:
   * DIMPLE on both members at every crossing (fastener position)
   * SWAGE at SWAGE_END_OFFSET from each end of every non-track member
   * Track  x vertical crossing  -> track gets LIP NOTCH
-  * EV     x horizontal infill  -> EV gets LIP NOTCH
   * Stud   x horizontal infill  -> stud gets SWAGE, infill gets
-                                   WEB NOTCH + LIP NOTCH
+                                  WEB NOTCH + LIP NOTCH, also where the
+                                  infill ends on the stud (EV included)
+  * Stud ending on an infill    -> infill gets LIP NOTCH when the stud
+                                  comes in on its lips, WEB NOTCH on its web
 
 Service openings cut in Revit (Structural Framing Opening) become:
   * SERVICE HOLE on studs / noggins / any non-track member
@@ -258,9 +260,19 @@ def _chamfer_inclined_ends(records):
     on truss webs: the machine chamfers the end corners so they clear the
     member they land on."""
     for rec in records:
-        if _is_inclined(rec):
+        if _is_inclined(rec) and not _is_flat_strap(rec):
             ops = list(rec["ops"]) + [(OP_END_TRUSS, 0.0), (OP_END_TRUSS, rec["length"])]
             rec["ops"] = _finish_operations(ops, rec["length"])
+
+
+_FLAT_STRAP_RE = re.compile(r"^\s*FS\s*\d+(?:\.\d+)?\s*[xX]")
+
+
+def _is_flat_strap(rec):
+    """A BIMSF flat strap (FS100x1.5). It is a flat bar fixed over the face
+    of the frame: it is cut to length only, and the members it crosses
+    take no tooling for it."""
+    return bool(_FLAT_STRAP_RE.match(rec.get("section") or ""))
 
 
 def _rec_is_track(rec):
@@ -621,17 +633,62 @@ def _receiver_rank(rec):
     return 3
 
 
+def _is_infill(rec):
+    """A level member that is not a track: a noggin or bridging."""
+    return (
+        not rec["vertical"]
+        and not _rec_is_track(rec)
+        and not rec.get("brace")
+        and _is_level(rec["x1"] - rec["x0"], rec["y1"] - rec["y0"])
+    )
+
+
+def _runs_through(ending, other):
+    """A noggin that ends on a stud runs across it, as at a stud mid-span:
+    the noggin is web and lip notched over the stud and the stud is swaged
+    (the production GI12 program does this at both end studs)."""
+    return _is_infill(ending) and other["vertical"] and not _rec_is_track(other)
+
+
+def _lip_normal(rec):
+    """Unit vector across the member toward its lips, as NORMAL/INVERTED
+    tells the machine (and the preview draws it)."""
+    dx, dy = rec["x1"] - rec["x0"], rec["y1"] - rec["y0"]
+    length = math.hypot(dx, dy) or 1.0
+    side = -1.0 if rec.get("orient") == "INVERTED" else 1.0
+    return -dy / length * side, dx / length * side
+
+
+def _arrives_from_lips(receiver, member, px, py, station):
+    """True when ``member`` comes into ``receiver`` from its lip side."""
+    if station < 0.5 * member["length"]:
+        fx, fy = member["x1"], member["y1"]
+    else:
+        fx, fy = member["x0"], member["y0"]
+    nx, ny = _lip_normal(receiver)
+    return (fx - px) * nx + (fy - py) * ny >= 0.0
+
+
 def find_crossings(records):
     """Per-member crossing list with the joint type already resolved.
 
     Each entry is {station, joint} where joint is one of:
-      receive - the other member butts into this one (lips notched here)
+      receive - the other member butts into this one; ``side`` says
+                whether it comes in on the lips ("lip") or the web ("web")
       butt    - this member butts into the other one (no extra tooling)
-      cross   - both members run through the joint
+      cross   - both members run through the joint; ``at_end`` marks a
+                noggin end running across a stud
     """
     crossings = dict((rec["id"], []) for rec in records)
-    for i, rec_a in enumerate(records):
-        for rec_b in records[i + 1 :]:
+
+    def add(rec, station, joint, **extra):
+        entry = {"station": station, "joint": joint}
+        entry.update(extra)
+        crossings[rec["id"]].append(entry)
+
+    framing = [rec for rec in records if not _is_flat_strap(rec)]
+    for i, rec_a in enumerate(framing):
+        for rec_b in framing[i + 1 :]:
             hit = _segment_cross(rec_a, rec_b)
             if hit is None:
                 continue
@@ -644,21 +701,24 @@ def find_crossings(records):
             if ends_a and ends_b:
                 # Corner joint: the track (then the end stud) receives.
                 a_receives = _receiver_rank(rec_a) <= _receiver_rank(rec_b)
-                joint_a = "receive" if a_receives else "butt"
-                joint_b = "butt" if a_receives else "receive"
-            elif ends_a:
-                joint_a, joint_b = "butt", "receive"
-            elif ends_b:
-                joint_a, joint_b = "receive", "butt"
+            elif ends_a != ends_b:
+                a_receives = ends_b
             else:
-                joint_a = joint_b = "cross"
+                add(rec_a, station_a, "cross")
+                add(rec_b, station_b, "cross")
+                continue
 
-            crossings[rec_a["id"]].append(
-                {"station": station_a, "joint": joint_a}
+            receiver, rs, member, ms = (
+                (rec_a, station_a, rec_b, station_b) if a_receives
+                else (rec_b, station_b, rec_a, station_a)
             )
-            crossings[rec_b["id"]].append(
-                {"station": station_b, "joint": joint_b}
-            )
+            if ends_a != ends_b and _runs_through(member, receiver):
+                add(receiver, rs, "cross")
+                add(member, ms, "cross", at_end=True)
+                continue
+            side = "lip" if _arrives_from_lips(receiver, member, px, py, ms) else "web"
+            add(receiver, rs, "receive", side=side)
+            add(member, ms, "butt")
     return crossings
 
 
@@ -739,20 +799,30 @@ def build_operations(member, crossings_for_member, openings_for_member=None):
     """Machine operations for one member, sorted along its length."""
     length = member["length"]
     ops = []
+    if _is_flat_strap(member):
+        return ops
 
     # Members that butt into others are swaged near both ends so the
-    # connection lies flat. Tracks run edge to edge and are not swaged.
+    # connection lies flat. Tracks run edge to edge and are not swaged,
+    # nor is a noggin end that runs across a stud (it is notched there).
     if not _rec_is_track(member) and length > 2 * SWAGE_END_OFFSET:
-        ops.append((OP_SWAGE, SWAGE_END_OFFSET))
-        ops.append((OP_SWAGE, length - SWAGE_END_OFFSET))
+        through = [c["station"] for c in crossings_for_member if c.get("at_end")]
+        if not any(s < 0.5 * length for s in through):
+            ops.append((OP_SWAGE, SWAGE_END_OFFSET))
+        if not any(s >= 0.5 * length for s in through):
+            ops.append((OP_SWAGE, length - SWAGE_END_OFFSET))
 
     for crossing in crossings_for_member:
         station = crossing["station"]
         joint = crossing["joint"]
 
         if joint == "receive":
-            # The other member lands here: notch the lips to seat it.
-            ops.append((OP_LIP_NOTCH, station))
+            # The other member lands here: notch the side it comes in on.
+            # Tracks are always met from the lips.
+            if crossing.get("side") == "web" and not _rec_is_track(member):
+                ops.append((OP_WEB_NOTCH, station))
+            else:
+                ops.append((OP_LIP_NOTCH, station))
         elif joint == "cross":
             # Both members run through: the horizontal is notched over the
             # vertical, and the vertical is swaged flat underneath it.
@@ -838,10 +908,11 @@ def _finish_operations(ops, length):
 
 
 def _seat_lip_notches(records, text, prefix):
-    """Slide each lip notch along its member to sit centred on a sloping
-    member (a brace) passing through it. The punch width is fixed, so
-    only the station moves. Uses the preview's geometry, so the file and
-    the drawing agree. True when any station moved."""
+    """Fit each lip notch to a sloping member (a brace) passing through it.
+    The punch width is fixed, so a notch moves to sit centred on the brace,
+    and where the brace crosses the lips over more than one punch the punch
+    repeats until the brace is clear. Uses the preview's geometry, so the
+    file and the drawing agree. True when any notch changed."""
     import uniqube_cnc_preview as preview
 
     components = preview.parse_program(text)["components"]
@@ -851,15 +922,16 @@ def _seat_lip_notches(records, text, prefix):
             return moved
         if len(comp["ops"]) != len(rec["ops"]):
             continue
-        ops = list(rec["ops"])
+        ops = []
         changed = False
-        for index, (name, _station) in enumerate(ops):
-            if name != OP_LIP_NOTCH:
+        for index, (name, station) in enumerate(rec["ops"]):
+            punches = preview.seated_punches(comp, index, components) if name == OP_LIP_NOTCH else None
+            original = comp["ops"][index]["station"]
+            if not punches or (len(punches) == 1 and abs(punches[0] - original) <= 0.05):
+                ops.append((name, station))
                 continue
-            station = preview.seated_station(comp, index, components)
-            if station is not None and abs(station - comp["ops"][index]["station"]) > 0.05:
-                ops[index] = (OP_LIP_NOTCH, station)
-                changed = True
+            ops.extend((OP_LIP_NOTCH, punch) for punch in punches)
+            changed = True
         if changed:
             rec["ops"] = _finish_operations(ops, rec["length"])
             moved = True

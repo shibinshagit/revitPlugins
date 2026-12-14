@@ -315,6 +315,7 @@ class CncPreviewWindow(object):
         self._selected = None  # component index
         self._selected_op = None
         self._syncing = False
+        self._rollform = None  # the roll forming view, while open
 
         # Model calls in progress. A generation is one reading of the unit
         # list: results that belong to an earlier one are dropped.
@@ -430,6 +431,7 @@ class CncPreviewWindow(object):
         self.member_title = find("MemberTitle")
         self.member_revit = find("MemberRevit")
         self.zoom_member_button = find("ZoomMemberButton")
+        self.rollform_button = find("RollformButton")
         self.select_revit_button = find("SelectRevitButton")
         self.operation_grid = find("OperationGrid")
         self.row_text = find("RowText")
@@ -508,6 +510,7 @@ class CncPreviewWindow(object):
         )
         self.operation_grid.SelectionChanged += guard(self._on_operation_row)
         self.zoom_member_button.Click += guard(lambda s, e: self._zoom_to_member())
+        self.rollform_button.Click += guard(self._on_rollform)
         self.select_revit_button.Click += guard(self._on_select_in_revit)
 
         self.export_button.Click += guard(self._on_export)
@@ -1102,6 +1105,7 @@ class CncPreviewWindow(object):
             self.member_title.Foreground = MUTED
             self.member_revit.Visibility = Visibility.Collapsed
             self.zoom_member_button.IsEnabled = False
+            self.rollform_button.IsEnabled = False
             self.show_panel_button.Visibility = Visibility.Collapsed
             self.select_revit_button.IsEnabled = False
             self.row_text.Text = ""
@@ -1131,6 +1135,9 @@ class CncPreviewWindow(object):
             )
             self.member_title.Foreground = TEXT
             self.zoom_member_button.IsEnabled = True
+            # A flat strap is cut from flat bar, not roll formed.
+            self.rollform_button.IsEnabled = (comp["length"] > 0
+                                              and not preview.is_flat_strap(comp))
             self.show_panel_button.Visibility = Visibility.Visible
             self.row_text.Text = comp["raw"]
             self._fill_member_revit(comp)
@@ -1210,6 +1217,22 @@ class CncPreviewWindow(object):
         index = self.operation_grid.SelectedIndex
         self._selected_op = index if index >= 0 else None
         self._rebuild_scene()
+
+    def _on_rollform(self, sender, args):
+        comp = self._component()
+        if comp is None:
+            return
+        import uniqube_cnc_rollform_window as rollform_window
+
+        if self._rollform is not None:
+            try:
+                self._rollform.window.Close()
+            except Exception:
+                pass
+        panel = self._entry_now["program"]["components"] if self._entry_now else None
+        self._rollform = rollform_window.open_member(
+            comp, owner=self.window, op_color=lambda name: _op_style(name)[0], panel=panel
+        )
 
     def _on_select_in_revit(self, sender, args):
         comp = self._component()

@@ -254,6 +254,15 @@ window._click(Point(hidden[0] * window._scale + window._tx, -hidden[1] * window.
 check("hidden members cannot be clicked; clicking off brings the panel back",
       window._selected is None, window._selected)
 window._select(2)
+check("a selected member can be played", window.rollform_button.IsEnabled)
+window._on_rollform(None, None)
+settle()
+check("the roll forming view opens on that member",
+      window._rollform is not None and window._rollform.window.IsVisible
+      and window._rollform.comp["label"] == window._component()["label"],
+      window._rollform and window._rollform.comp["label"])
+window._rollform.window.Close()
+settle()
 window._on_window_key(None, type("Args", (), {"Key": Key.Escape, "Handled": False})())
 check("Esc brings the panel back", window._selected is None, window._selected)
 window._click(Point(5.0, 5.0))
