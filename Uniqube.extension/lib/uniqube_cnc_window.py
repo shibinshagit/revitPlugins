@@ -786,6 +786,7 @@ class CncPreviewWindow(object):
             program = preview.parse_program(built["text"])
             entry["filename"] = built["filename"]
             entry["text"] = built["text"]
+            entry["cnc_text"] = built.get("cnc_text") or built["text"]
             entry["count"] = built["count"]
             entry["program"] = program
             entry["summary"] = preview.summarize(program)

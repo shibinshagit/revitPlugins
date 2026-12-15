@@ -57,7 +57,10 @@ def write_programs(items, out_dir, log=None):
             _log(log, "error", "CNC export failed for %s: %s", name, item["error"])
             errors.append("{}: {}".format(name, item["error"]))
             continue
-        fname, text, count = item["filename"], item["text"], item["count"]
+        # Preview text may include flat straps; the roll former file does not.
+        fname = item["filename"]
+        text = item.get("cnc_text") or item["text"]
+        count = item["count"]
 
         if text in by_content:
             by_content[text][1] += 1

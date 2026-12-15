@@ -327,6 +327,7 @@ class CncSession(object):
         return {
             "filename": program["filename"],
             "text": program["text"],
+            "cnc_text": program.get("cnc_text") or program["text"],
             "count": program["count"],
             "revit": members,
         }

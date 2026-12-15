@@ -146,21 +146,24 @@ def stud_ends_on_noggin():
 
 
 def flat_straps():
-    print("flat straps are left out of the CNC program")
+    print("flat straps stay in the preview, leave the CNC file")
     check("FS100x1.5 is recognised as a flat strap",
           export._is_flat_strap({"section": "FS100x1.5"}))
     check("a C-section is not a flat strap",
           not export._is_flat_strap({"section": "362S162-54(50)"}))
     ilb = panel("ILB18_362S162-54(50)_.csv", "ILB18")
     straps = [r for r in ilb.values() if r["section"] == "FS100x1.5"]
-    framing = [r for r in ilb.values() if not export._is_flat_strap(r)]
-    check("ILB18 fixture still has four straps to drop", len(straps) == 4,
+    framing = export.cnc_records(list(ilb.values()))
+    check("ILB18 has four straps in the model", len(straps) == 4,
           [r["label"] for r in straps])
-    text = export.format_csv("TEST", framing, prefix="ILB18")
-    check("the CNC text has no flat-strap COMPONENT rows",
-          "FS100x1.5" not in text and "CB1" not in text, text[:200])
-    check("and keeps every C-section member",
-          text.count("\nCOMPONENT,") == len(framing), text.count("\nCOMPONENT,"))
+    preview_text = export.format_csv("TEST", list(ilb.values()), prefix="ILB18")
+    cnc_text = export.format_csv("TEST", framing, prefix="ILB18")
+    check("the preview text still shows the straps",
+          "FS100x1.5" in preview_text and "CB1" in preview_text)
+    check("the CNC file text has no flat-strap rows",
+          "FS100x1.5" not in cnc_text and "CB1" not in cnc_text, cnc_text[:200])
+    check("CNC count is framing only",
+          cnc_text.count("\nCOMPONENT,") == len(framing), cnc_text.count("\nCOMPONENT,"))
     # Crossings ignore straps, so studs/tracks get no tooling for them.
     s1 = ilb["S1"]
     check("a stud a strap crosses: no swage or dimple for it",

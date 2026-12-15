@@ -352,8 +352,8 @@ def _is_flat_strap_section(section):
 
 
 def _is_flat_strap(rec):
-    """A BIMSF flat strap record. Flat straps are not roll-formed and are
-    left out of the CNC program entirely."""
+    """A BIMSF flat strap record. Shown in the preview, omitted from the
+    CNC file the roll former receives."""
     return _is_flat_strap_section(rec.get("section"))
 
 
@@ -364,6 +364,11 @@ def _is_flat_strap_element(doc, element):
     family = (_family_name(doc, element) or "").upper()
     compact = family.replace("-", "").replace("_", "").replace(" ", "")
     return "FLATSTRAP" in compact
+
+
+def cnc_records(records):
+    """Records that go into the roll-former file (no flat straps)."""
+    return [rec for rec in records if not _is_flat_strap(rec)]
 
 
 def _rec_is_track(rec):
@@ -397,9 +402,6 @@ def _exportable(doc, element):
     if not role or role in SKIP_ROLES:
         return False
     if _type_name(doc, element) in SKIP_TYPE_NAMES:
-        return False
-    # Flat straps are fixed face-of-frame; the roll former never sees them.
-    if _is_flat_strap_element(doc, element):
         return False
     return True
 
@@ -1132,21 +1134,25 @@ def suggest_filename(unit_name, section):
 
 # --- entry point ----------------------------------------------------------
 def export_unit(doc, unit, job_name=None):
-    """Return (filename, csv_text, component_count) for one panel/truss."""
+    """Return (filename, cnc_csv_text, component_count) for one panel/truss.
+
+    The CSV text is the roll-former file (no flat straps). Use
+    ``build_unit_program`` when the preview text is also needed.
+    """
     program = build_unit_program(doc, unit, job_name=job_name)
-    return program["filename"], program["text"], program["count"]
+    return program["filename"], program["cnc_text"], program["count"]
 
 
 def build_unit_program(doc, unit, job_name=None):
     """The CNC program for one panel/truss, with its Revit members.
 
-    Returns {filename, text, count, records}. ``records`` is in COMPONENT
-    row order, so row N of the CSV came from ``records[N]["element"]``.
+    Returns {filename, text, cnc_text, count, records}.
+    ``text`` is the full program for the preview (flat straps included,
+    with no operations). ``cnc_text`` is what is written to the roll-former
+    file (flat straps omitted). ``count`` is the CNC component count.
+    ``records`` is in COMPONENT row order of ``text``.
     """
-    records = [
-        rec for rec in build_member_records(doc, unit.get("members") or [])
-        if not _is_flat_strap(rec)
-    ]
+    records = build_member_records(doc, unit.get("members") or [])
     if not records:
         raise ValueError("no exportable framing in {}".format(unit.get("name")))
 
@@ -1169,16 +1175,22 @@ def build_unit_program(doc, unit, job_name=None):
             )
     _chamfer_inclined_ends(records)
 
-    section = next((r["section"] for r in records if r["section"]), "")
+    machine = cnc_records(records)
+    if not machine:
+        raise ValueError("no exportable framing in {}".format(unit.get("name")))
+
+    section = next((r["section"] for r in machine if r["section"]), "")
     name = unit.get("name") or "Panel"
     prefix = panel_prefix(name, truss)
     text = format_csv(job_name, records, prefix=prefix)
     if not truss and _seat_lip_notches(records, text, prefix):
         text = format_csv(job_name, records, prefix=prefix)
+    cnc_text = format_csv(job_name, cnc_records(records), prefix=prefix)
     return {
         "filename": suggest_filename(name, section),
         "text": text,
-        "count": len(records),
+        "cnc_text": cnc_text,
+        "count": len(cnc_records(records)),
         "records": order_records(records),
     }
 
