@@ -146,15 +146,22 @@ def stud_ends_on_noggin():
 
 
 def flat_straps():
-    print("flat straps are cut to length only")
+    print("flat straps are left out of the CNC program")
+    check("FS100x1.5 is recognised as a flat strap",
+          export._is_flat_strap({"section": "FS100x1.5"}))
+    check("a C-section is not a flat strap",
+          not export._is_flat_strap({"section": "362S162-54(50)"}))
     ilb = panel("ILB18_362S162-54(50)_.csv", "ILB18")
     straps = [r for r in ilb.values() if r["section"] == "FS100x1.5"]
-    check("ILB18 has its four CB straps", len(straps) == 4, [r["label"] for r in straps])
-    export._chamfer_inclined_ends(list(ilb.values()))
-    check("a strap gets no operations, not even END_TRUSS",
-          all(not r["ops"] for r in straps), [(r["label"], r["ops"]) for r in straps])
-    # Before, S1 was swaged where CB1 and CB2 cross it (492.95, 3103.05),
-    # E1 and the tracks lip notched where the straps land.
+    framing = [r for r in ilb.values() if not export._is_flat_strap(r)]
+    check("ILB18 fixture still has four straps to drop", len(straps) == 4,
+          [r["label"] for r in straps])
+    text = export.format_csv("TEST", framing, prefix="ILB18")
+    check("the CNC text has no flat-strap COMPONENT rows",
+          "FS100x1.5" not in text and "CB1" not in text, text[:200])
+    check("and keeps every C-section member",
+          text.count("\nCOMPONENT,") == len(framing), text.count("\nCOMPONENT,"))
+    # Crossings ignore straps, so studs/tracks get no tooling for them.
     s1 = ilb["S1"]
     check("a stud a strap crosses: no swage or dimple for it",
           not at(s1, 492.95) and not at(s1, 3103.05), s1["ops"])

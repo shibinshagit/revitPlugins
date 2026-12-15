@@ -346,11 +346,24 @@ def _chamfer_inclined_ends(records):
 _FLAT_STRAP_RE = re.compile(r"^\s*FS\s*\d+(?:\.\d+)?\s*[xX]")
 
 
+def _is_flat_strap_section(section):
+    """True for BIMSF flat-strap type names (FS100x1.5)."""
+    return bool(_FLAT_STRAP_RE.match(section or ""))
+
+
 def _is_flat_strap(rec):
-    """A BIMSF flat strap (FS100x1.5). It is a flat bar fixed over the face
-    of the frame: it is cut to length only, and the members it crosses
-    take no tooling for it."""
-    return bool(_FLAT_STRAP_RE.match(rec.get("section") or ""))
+    """A BIMSF flat strap record. Flat straps are not roll-formed and are
+    left out of the CNC program entirely."""
+    return _is_flat_strap_section(rec.get("section"))
+
+
+def _is_flat_strap_element(doc, element):
+    """True for BIMSF-M-FlatStrap / FS… type members in the model."""
+    if _is_flat_strap_section(_type_name(doc, element)):
+        return True
+    family = (_family_name(doc, element) or "").upper()
+    compact = family.replace("-", "").replace("_", "").replace(" ", "")
+    return "FLATSTRAP" in compact
 
 
 def _rec_is_track(rec):
@@ -384,6 +397,9 @@ def _exportable(doc, element):
     if not role or role in SKIP_ROLES:
         return False
     if _type_name(doc, element) in SKIP_TYPE_NAMES:
+        return False
+    # Flat straps are fixed face-of-frame; the roll former never sees them.
+    if _is_flat_strap_element(doc, element):
         return False
     return True
 
@@ -1127,7 +1143,10 @@ def build_unit_program(doc, unit, job_name=None):
     Returns {filename, text, count, records}. ``records`` is in COMPONENT
     row order, so row N of the CSV came from ``records[N]["element"]``.
     """
-    records = build_member_records(doc, unit.get("members") or [])
+    records = [
+        rec for rec in build_member_records(doc, unit.get("members") or [])
+        if not _is_flat_strap(rec)
+    ]
     if not records:
         raise ValueError("no exportable framing in {}".format(unit.get("name")))
 
