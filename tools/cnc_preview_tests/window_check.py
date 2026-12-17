@@ -631,7 +631,7 @@ rt_out = Path.Combine(EXPORT_DIR, "RT-1_362S162-54(50)_.csv")
 check("the files are written and the window stays open",
       len(WRITES) == 1 and tool.is_open and twin.IsVisible, len(WRITES))
 check("identical panels share one file",
-      sorted(Path.GetFileName(f) for f in Directory.GetFiles(EXPORT_DIR)) == [
+      sorted(Path.GetFileName(f) for f in Directory.GetFiles(EXPORT_DIR, "*.csv")) == [
           "ELB-1_600S162-54(50)_.csv", "RT-1_362S162-54(50)_.csv"],
       list(Directory.GetFiles(EXPORT_DIR)))
 names = [u["name"] for u in tool._units]
@@ -643,6 +643,9 @@ check("RT-1 is byte-identical apart from the job name", File.Exists(rt_out)
       == File.ReadAllText(RT))
 check("a report is shown over the window", visible(tool.report_overlay)
       and tool.report_title.Text == "Export finished", tool.report_title.Text)
+check("the assembly display is written and offered",
+      File.Exists(Path.Combine(EXPORT_DIR, "ASSEMBLY_DISPLAY.html"))
+      and visible(tool.report_display_button))
 check("it counts the files and the repeat",
       tool.report_summary.Text.startswith("2 files written to " + EXPORT_DIR)
       and "1 identical unit shares a program file." in tool.report_summary.Text,
@@ -650,6 +653,51 @@ check("it counts the files and the repeat",
 check("it lists them", "x2 identical units" in tool.report_details.Text
       and "47 components" in tool.report_details.Text, tool.report_details.Text)
 shot("11_export_report", of=twin)
+tool._on_share_display(None, None)
+check("Share on Wi-Fi shows a network link", visible(tool.share_box)
+      and tool.share_link_text.Text.startswith("http://")
+      and not tool.share_link_text.Text.startswith("http://127."), tool.share_link_text.Text)
+try:
+    from System.Net import WebClient
+    served = WebClient().DownloadString(tool.share_link_text.Text)
+except Exception as ex:
+    served = u"{}".format(ex)
+check("the laptop link serves the assembly display", "UNIQUBE_DATA" in served
+      or "Assembly" in served, served[:200])
+shot("11b_export_report_shared", of=twin)
+import uniqube_station_share
+uniqube_station_share.stop()
+
+import os
+from System.Net import WebClient
+ONLINE_API = os.environ.get("STATION_SHARE_DEV_API", "http://127.0.0.1:18790")
+try:
+    WebClient().DownloadString(ONLINE_API + "/s/notarealsharelink")
+    online_up = True
+except Exception as ex:
+    online_up = "404" in u"{}".format(ex)
+if online_up:
+    import uniqube_secrets
+    real_config = uniqube_secrets.uniqube_config_for
+    uniqube_secrets.uniqube_config_for = lambda target: (ONLINE_API, "office@example.com", "x", "")
+    try:
+        tool._on_online_link(None, None)
+    finally:
+        uniqube_secrets.uniqube_config_for = real_config
+    link = tool.share_link_text.Text
+    check("Online link uploads and shows a public link", visible(tool.share_box)
+          and link.startswith(ONLINE_API + "/s/") and not visible(tool.share_firewall_row), link)
+    check("it says when it expires", " on " in tool.share_note_text.Text
+          and "expires at" in tool.share_note_text.Text, tool.share_note_text.Text)
+    try:
+        online_page = WebClient().DownloadString(link)
+    except Exception as ex:
+        online_page = u"{}".format(ex)
+    check("the online link serves the assembly display", "UNIQUBE_DATA" in online_page
+          or "Assembly" in online_page, online_page[:200])
+    shot("11c_export_report_online", of=twin)
+else:
+    print("  skip  online link: start uni-server/scripts/station-share.dev-server.ts to check it")
 tool._hide_report()
 check("Done dismisses the report", not visible(tool.report_overlay))
 check("Open folder can start Explorer on this .NET",

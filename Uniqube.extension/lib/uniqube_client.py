@@ -292,6 +292,57 @@ def publish_files(
     return _json_parse(text)
 
 
+def create_station_share(api_url, token, page_path, title=None, hours=24):
+    """
+    Multipart POST /api/station-share: upload the assembly-station page and
+    get a temporary public link. Returns {id, url, expiresAt}.
+    """
+    url = api_url.rstrip("/") + "/api/station-share"
+    boundary = "----UniqubeBoundary{}".format(int(time.time() * 1000))
+    _ensure_tls()
+    encoding = Encoding.UTF8
+    head = (
+        u"--{b}\r\nContent-Disposition: form-data; name=\"hours\"\r\n\r\n{h}\r\n"
+        u"--{b}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n{t}\r\n"
+        u"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ASSEMBLY_DISPLAY.html\"\r\n"
+        u"Content-Type: text/html\r\n\r\n"
+    ).format(b=boundary, h=float(hours), t=as_unicode(title or u"") if as_unicode else (title or u""))
+    head_bytes = encoding.GetBytes(head)
+    page = File.ReadAllBytes(as_net_string(page_path) if as_net_string else page_path)
+    tail = encoding.GetBytes(u"\r\n--{}--\r\n".format(boundary))
+
+    req = HttpWebRequest.Create(url)
+    req.Method = "POST"
+    req.ContentType = "multipart/form-data; boundary={}".format(boundary)
+    req.Headers.Add("Authorization", "Bearer {}".format(token))
+    req.Timeout = 120000
+    req.ReadWriteTimeout = 120000
+    req.ContentLength = head_bytes.Length + page.Length + tail.Length
+    stream = req.GetRequestStream()
+    for part in (head_bytes, page, tail):
+        stream.Write(part, 0, part.Length)
+    stream.Close()
+    try:
+        resp = req.GetResponse()
+    except WebException as ex:
+        code = 0
+        try:
+            code = int(ex.Response.StatusCode) if ex.Response else 0
+        except Exception:
+            pass
+        if code == 404:
+            raise Exception(
+                "The UniQube server at {} does not make assembly links yet - "
+                "its update has to be deployed first.".format(api_url))
+        raise Exception(_format_web_error(ex, "Making the assembly link"))
+    text = _read_response(resp)
+    resp.Close()
+    data = _json_parse(text)
+    if not data.get("url"):
+        raise Exception("No link in the reply: {}".format(text[:300]))
+    return data
+
+
 def wait_for_job(api_url, token, job_id, timeout_sec=3600, poll_sec=3):
     """Poll GET /api/revit/publish-status/:jobId until completed/failed."""
     _ensure_tls()

@@ -880,9 +880,47 @@
                         </StackPanel>
                         <TextBlock x:Name="ReportSummary" Margin="0,10,0,0" TextWrapping="Wrap"
                                    Foreground="{StaticResource Text}" LineHeight="19"/>
+                        <Border x:Name="ShareBox" Margin="0,14,0,0" Padding="14,12" CornerRadius="6"
+                                Background="#FFFFF4E2" BorderBrush="#FFF7C58F" BorderThickness="1"
+                                Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock x:Name="ShareHeadText" Text="OPEN ON THE ASSEMBLY LAPTOP" FontSize="11"
+                                           FontWeight="SemiBold" Foreground="#FF9A4D00"/>
+                                <DockPanel Margin="0,6,0,0">
+                                    <Button x:Name="ShareCopyButton" DockPanel.Dock="Right" Content="Copy link"
+                                            Height="32" Padding="14,0" Margin="8,0,0,0"
+                                            Style="{StaticResource SecondaryButton}"/>
+                                    <TextBox x:Name="ShareLinkText" IsReadOnly="True" FontSize="18"
+                                             FontWeight="SemiBold" FontFamily="{StaticResource Mono}"
+                                             Foreground="{StaticResource Text}" Background="White"
+                                             BorderBrush="{StaticResource Line}" Padding="8,3"
+                                             VerticalContentAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="ShareNoteText" Margin="0,8,0,0" TextWrapping="Wrap"
+                                           FontSize="12" Foreground="{StaticResource Muted}" LineHeight="17"/>
+                                <DockPanel x:Name="ShareFirewallRow" Margin="0,8,0,0">
+                                    <Button x:Name="ShareFirewallButton" DockPanel.Dock="Right"
+                                            Content="Allow through firewall" Height="30" Padding="12,0"
+                                            Margin="8,0,0,0" Style="{StaticResource SecondaryButton}"
+                                            ToolTip="One time, needs administrator rights: let other devices reach this PC on ports 8765-8774"/>
+                                    <TextBlock TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center"
+                                               Foreground="{StaticResource Text}"
+                                               Text="Not opening on the laptop? Windows Firewall blocks it until it is allowed once on this PC."/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
                                 HorizontalAlignment="Right" Margin="0,16,0,0">
+                        <Button x:Name="ReportDisplayButton" Content="Assembly display" Height="32"
+                                Padding="18,0" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"
+                                ToolTip="Open the assembly-station display for these panels"/>
+                        <Button x:Name="ReportShareButton" Content="Share on Wi-Fi" Height="32"
+                                Padding="18,0" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"
+                                ToolTip="Give the assembly laptop a link to the display, over the same Wi-Fi"/>
+                        <Button x:Name="ReportOnlineButton" Content="Online link" Height="32"
+                                Padding="18,0" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"
+                                ToolTip="A temporary link from the UniQube server that opens on any device with internet"/>
                         <Button x:Name="ReportOpenButton" Content="Open folder" Height="32"
                                 Padding="18,0" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
                         <Button x:Name="ReportCloseButton" Content="Done" MinWidth="110"

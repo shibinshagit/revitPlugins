@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Uniqube - Assembly station</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f3f4f6; --panel: #ffffff; --subtle: #f8f9fb; --line: #e2e5ea; --line-soft: #eef0f3;
+    --text: #111827; --muted: #6b7280; --accent: #f7902c; --accent-soft: #fff4e2;
+    --good: #15803d; --good-soft: #ecfdf3; --blue: #2563eb; --orange: #ea7a12;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", Arial, sans-serif; overflow: hidden; user-select: none; }
+  #app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100vh; }
+
+  header { display: flex; align-items: center; gap: 1.6vw; padding: 1.2vh 1.6vw;
+    background: var(--panel); border-bottom: 1px solid var(--line); }
+  .brand { font-weight: 700; letter-spacing: .16em; font-size: clamp(13px, 1vw, 20px); color: var(--text);
+    padding-right: 1.6vw; border-right: 1px solid var(--line); }
+  .brand small { display: block; color: var(--accent); letter-spacing: .1em; font-weight: 600;
+    font-size: .66em; margin-top: 2px; }
+  .panel-name { font-size: clamp(24px, 2.2vw, 48px); font-weight: 600; line-height: 1.05; }
+  .panel-meta { color: var(--muted); font-size: clamp(12px, .95vw, 18px); margin-top: .4vh; }
+  .tag { display: inline-block; padding: .12em .55em; border-radius: 5px; font-weight: 600;
+    font-size: clamp(13px, 1vw, 20px); color: #fff; margin-left: .7vw; vertical-align: middle; }
+  .tag.p92 { background: var(--blue); } .tag.p152 { background: var(--orange); } .tag.p64 { background: #7c3aed; }
+  .qty { color: var(--muted); font-weight: 600; margin-left: .6vw; font-size: .6em; vertical-align: middle; }
+  .spacer { flex: 1; }
+  .panel-nav { display: flex; align-items: center; gap: .8vw; }
+  .panel-count { font-size: clamp(12px, .9vw, 17px); color: var(--muted); text-align: center; min-width: 6vw; }
+  .panel-count b { color: var(--text); font-size: 1.6em; font-weight: 600; display: block; }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; font: inherit; font-size: clamp(12px, .9vw, 17px); padding: .5em .7em; max-width: 20vw; }
+
+  .progress { height: 6px; background: var(--line-soft); position: relative; }
+  .progress > div { position: absolute; inset: 0 auto 0 0; background: var(--accent); transition: width .35s; }
+
+  main { display: grid; grid-template-columns: minmax(260px, 18vw) 1fr minmax(340px, 25vw);
+    gap: 1.2vh; padding: 1.2vh; min-height: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .card-head { padding: 1.2vh 1.1vw; border-bottom: 1px solid var(--line-soft); font-size: clamp(11px, .8vw, 15px);
+    font-weight: 600; letter-spacing: .08em; color: var(--muted); display: flex; justify-content: space-between; }
+  #stage { position: relative; flex: 1; min-height: 0;
+    background: linear-gradient(#ffffff, #eef1f5); }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #banner { position: absolute; left: 50%; bottom: 7vh; transform: translateX(-50%);
+    background: var(--good); color: #fff; font-weight: 600; padding: 1.2vh 2.2vw;
+    border-radius: 8px; font-size: clamp(18px, 1.6vw, 32px); display: none; text-align: center;
+    box-shadow: 0 8px 24px rgba(21,128,61,.25); }
+  #banner small { display: block; font-weight: 400; font-size: .55em; margin-top: .3em; }
+  #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 2vh; color: var(--muted); font-size: clamp(15px, 1.2vw, 24px); text-align: center; }
+  #empty.drag { outline: 3px dashed var(--accent); outline-offset: -20px; }
+  .legend { display: flex; gap: 1.4vw; padding: 1vh 1.1vw; border-top: 1px solid var(--line-soft);
+    color: var(--muted); font-size: clamp(11px, .8vw, 15px); flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 1em; height: 1em; border-radius: 3px; vertical-align: -2px; margin-right: .4em; }
+
+  .list { overflow-y: auto; flex: 1; padding: .4vh 0 1vh; }
+  .stage { padding: 1.2vh 1.1vw .5vh; font-size: clamp(10px, .75vw, 14px); font-weight: 600;
+    letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+  .row { display: flex; align-items: center; gap: .8vw; padding: .7vh 1.1vw; cursor: pointer;
+    font-size: clamp(12px, .9vw, 17px); color: var(--muted); border-left: 3px solid transparent; }
+  .row .n { width: 2em; height: 2em; border-radius: 50%; display: flex; align-items: center;
+    justify-content: center; background: var(--line-soft); color: var(--muted); font-weight: 600; flex: none; }
+  .row .l { font-weight: 600; color: var(--text); }
+  .row.done .n { background: #dcfce7; color: var(--good); }
+  .row.done .l { color: var(--muted); }
+  .row.now { background: var(--accent-soft); border-left-color: var(--accent); }
+  .row.now .n { background: var(--accent); color: #fff; }
+  .row:hover { background: var(--subtle); }
+
+  .step-card { padding: 2vh 1.3vw; }
+  .step-no { color: var(--muted); font-size: clamp(12px, .9vw, 17px); font-weight: 600; letter-spacing: .06em; }
+  .step-no b { color: var(--accent); font-size: 2.4em; letter-spacing: 0; margin-right: .1em; font-weight: 600; }
+  .member { font-size: clamp(30px, 2.8vw, 60px); font-weight: 700; line-height: 1.05; margin-top: .4vh; }
+  .role { display: inline-block; margin-top: .8vh; font-size: clamp(13px, 1vw, 20px); color: #9a4d00;
+    background: var(--accent-soft); padding: .2em .7em; border-radius: 999px; font-weight: 600; }
+  .stage-name { color: var(--muted); font-size: clamp(12px, .85vw, 16px); margin-left: .6em; }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: .7vh 1vw; margin-top: 2vh;
+    font-size: clamp(13px, 1vw, 19px); padding-top: 1.6vh; border-top: 1px solid var(--line-soft); }
+  .facts span { color: var(--muted); } .facts b { font-weight: 600; }
+  .section-title { margin-top: 2.2vh; font-size: clamp(10px, .75vw, 14px); font-weight: 600;
+    letter-spacing: .08em; color: var(--muted); }
+  .instruction { margin-top: .8vh; font-size: clamp(16px, 1.3vw, 26px); line-height: 1.4;
+    background: var(--subtle); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+    padding: 1.2vh 1vw; border-radius: 6px; }
+  .instruction b { font-weight: 700; }
+  .fix { margin-top: .8vh; font-size: clamp(14px, 1.1vw, 21px); color: var(--good); font-weight: 600;
+    background: var(--good-soft); border: 1px solid #bbf7d0; border-radius: 6px; padding: 1vh 1vw; }
+  .fix.none { color: var(--muted); background: var(--subtle); border-color: var(--line); font-weight: 400; }
+
+  footer { display: flex; gap: .8vw; padding: 1.2vh 1.6vw; background: var(--panel);
+    border-top: 1px solid var(--line); align-items: center; }
+  button { background: var(--panel); color: var(--text); border: 1px solid #d1d5db;
+    border-radius: 6px; font-size: clamp(14px, 1.1vw, 22px); font-weight: 600;
+    padding: 1.2vh 1.4vw; cursor: pointer; font-family: inherit; white-space: nowrap; }
+  button:hover { background: #f3f4f6; border-color: #c5cad3; } button:active { background: #e5e7eb; }
+  button:disabled { color: #9ca3af; background: var(--panel); cursor: default; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); min-width: 12vw; }
+  button.primary:hover { background: #ffa94d; }
+  button.small { font-size: clamp(12px, .85vw, 16px); padding: .7vh .9vw; }
+  .grow { flex: 1; }
+  .hint { color: var(--muted); font-size: clamp(11px, .75vw, 14px); text-align: center; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">UNIQUBE<small>ASSEMBLY STATION</small></div>
+    <div>
+      <div class="panel-name"><span id="panelName">-</span><span id="panelTag"></span><span id="panelQty" class="qty"></span></div>
+      <div class="panel-meta" id="panelMeta"></div>
+    </div>
+    <div class="spacer"></div>
+    <div class="panel-nav">
+      <button id="prevPanel" title="Previous panel (PgUp)">&#8249; Previous panel</button>
+      <div class="panel-count">PANEL<b><span id="panelIndex">0</span> / <span id="panelTotal">0</span></b></div>
+      <button id="nextPanel" title="Next panel (PgDn)">Next panel &#8250;</button>
+    </div>
+    <select id="panelSelect" title="Jump to a panel"></select>
+    <button class="small" id="openBtn" title="Add panel CSV files">Open CSV</button>
+    <button class="small" id="fullBtn" title="Full screen (F)">Full screen</button>
+    <input type="file" id="fileInput" accept=".csv" multiple hidden>
+  </header>
+  <div class="progress"><div id="progress" style="width:0"></div></div>
+  <main>
+    <section class="card">
+      <div class="card-head"><span>SEQUENCE</span><span id="stepCount"></span></div>
+      <div class="list" id="stepList"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><span>ASSEMBLY TABLE</span><span>Jig datum: bottom-left corner</span></div>
+      <div id="stage">
+        <canvas id="view"></canvas>
+        <div id="banner">Panel complete<small>Check every joint is screwed, then move the frame to the robotic line</small></div>
+        <div id="empty">
+          <div style="font-size:1.5em;color:var(--text);font-weight:600">No panels loaded</div>
+          <div>Drop the exported CNC panel CSV files here, or press <b>Open CSV</b>.</div>
+        </div>
+      </div>
+      <div class="legend">
+        <span><i style="background:#f7902c"></i>Place now</span>
+        <span><i style="background:#9aa5b1"></i>Already placed</span>
+        <span><i style="border:1.5px solid #9ca3af"></i>Still to come</span>
+        <span><i style="background:#16a34a;border-radius:50%"></i>Screw here</span>
+        <span><i style="background:#eab308"></i>Jig stop</span>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-head"><span>CURRENT STEP</span><span id="stageText"></span></div>
+      <div class="step-card">
+        <div class="step-no">STEP <b id="stepNo">-</b> OF <span id="stepTotal">-</span></div>
+        <div class="member" id="memberLabel">-</div>
+        <div class="role" id="memberRole"></div>
+        <div class="facts">
+          <span>Length</span><b id="memberLength">-</b>
+          <span>Section</span><b id="memberSection">-</b>
+          <span>Position</span><b id="memberPosition">-</b>
+          <span>Open side</span><b id="memberOpen">-</b>
+          <span>Sits on</span><b id="memberOn">-</b>
+        </div>
+        <div class="section-title">INSTRUCTION</div>
+        <div class="instruction" id="instruction"></div>
+        <div class="section-title">FIXING</div>
+        <div class="fix" id="fixText"></div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <button id="firstStep" title="Start again (Home)">&#8634; Restart</button>
+    <div class="grow"></div>
+    <button id="prevStep" title="Previous step (Left arrow)">&#8249; Back</button>
+    <button class="primary" id="playBtn">&#9654; Play</button>
+    <button id="nextStep" title="Next step (Right arrow)">Next &#8250;</button>
+    <button id="allStep" title="Finished panel (End)">Show finished</button>
+    <div class="grow"></div>
+    <div class="hint">&larr; &rarr; step &middot; Space play<br>PgUp / PgDn panel &middot; F full screen</div>
+  </footer>
+</div>
+
+<script>
+"use strict";
+const EMBEDDED = /*UNIQUBE_DATA*/null/*END_UNIQUBE_DATA*/;
+
+// ---------------------------------------------------------------- reading
+function parseProgram(text) {
+  let job = "";
+  const members = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const c = raw.split(",");
+    if (c[0] === "DETAILS") { job = (c[2] || "").trim(); continue; }
+    if (c[0] !== "COMPONENT" || c.length < 12) continue;
+    const ops = [];
+    for (let i = 12; i + 1 < c.length; i += 2) ops.push([c[i].trim(), parseFloat(c[i + 1])]);
+    members.push({
+      label: c[1].trim(), section: c[2].trim(), role: c[3].trim(), orient: c[4].trim().toUpperCase(),
+      length: parseFloat(c[6]), x0: +c[7], y0: +c[8], x1: +c[9], y1: +c[10], depth: +c[11], ops,
+    });
+  }
+  return { job, members };
+}
+
+function isStrap(m) { return /^\s*FS\s*\d+.*x/i.test(m.section); }
+
+function flangeOf(m) {
+  let g = /^\s*\d+S(\d+)-/i.exec(m.section);
+  if (g) return parseInt(g[1], 10) * 0.254;
+  g = /^\s*FS\s*(\d+(?:\.\d+)?)/i.exec(m.section);
+  if (g) return parseFloat(g[1]);
+  g = /^\s*C\s*\d+-(\d+(?:\.\d+)?)/i.exec(m.section);
+  if (g) return parseFloat(g[1]);
+  return 41;
+}
+
+function profileTag(members) {
+  const m = members.find(x => !isStrap(x));
+  if (!m) return "";
+  if (m.depth >= 140 && m.depth <= 165) return "152";
+  if (m.depth >= 80 && m.depth <= 110) return "92";
+  if (m.depth >= 55 && m.depth <= 75) return "64";
+  return "";
+}
+
+// --------------------------------------------------------- assembly order
+const ROLE_NAMES = {
+  TBOT: "Bottom track", TTOP: "Top track", EV: "End stud", SV: "Stud", CR: "Cripple stud",
+  SD: "Stud", HB: "Noggin", HDD: "Header", HDW: "Header", SBW: "Sill", CB: "Brace",
+  BOTTOMCHORD: "Bottom chord", TOPCHORD: "Top chord", WEB: "Truss web", SUPPORT: "Support",
+};
+
+function classify(m) {
+  const r = m.role.toUpperCase().replace(/\s+/g, "");
+  const ang = Math.atan2(Math.abs(m.y1 - m.y0), Math.abs(m.x1 - m.x0)) * 180 / Math.PI;
+  const level = ang < 11, vertical = ang > 79;
+  const name = ROLE_NAMES[r];
+  if (isStrap(m)) return { group: 7, name: "Flat strap" };
+  if (r === "TBOT" || r === "BOTTOMTRACK" || r === "BOTTOMCHORD") return { group: 0, name: name || "Bottom track" };
+  if (r === "TTOP" || r === "TOPTRACK" || r === "TOPCHORD") return { group: 1, name: name || "Top track" };
+  if (r === "EV") return { group: 2, name: "End stud" };
+  if (r === "WEB") return { group: 5, name: "Truss web" };
+  if (!level && !vertical) return { group: 6, name: name || "Brace" };
+  if (vertical) return { group: 3, name: name || "Stud" };
+  return { group: 4, name: name || "Noggin" };
+}
+
+function buildPanel(item) {
+  const prog = parseProgram(item.text);
+  const ms = prog.members;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  ms.forEach((m, i) => {
+    m.index = i;
+    m.flange = flangeOf(m);
+    m.strap = isStrap(m);
+    const dx = m.x1 - m.x0, dy = m.y1 - m.y0, L = Math.hypot(dx, dy) || 1;
+    m.ux = dx / L; m.uy = dy / L; m.span = L;
+    const side = m.orient === "INVERTED" ? -1 : 1;
+    m.lx = -m.uy * side; m.ly = m.ux * side;          // open (lip) side
+    m.mx = (m.x0 + m.x1) / 2; m.my = (m.y0 + m.y1) / 2;
+    Object.assign(m, classify(m));
+    const h = m.flange / 2;
+    if (m.strap) return;                               // straps lap over the frame edges
+    for (const [x, y] of [[m.x0, m.y0], [m.x1, m.y1]]) {
+      minX = Math.min(minX, x - h * Math.abs(m.uy)); maxX = Math.max(maxX, x + h * Math.abs(m.uy));
+      minY = Math.min(minY, y - h * Math.abs(m.ux)); maxY = Math.max(maxY, y + h * Math.abs(m.ux));
+    }
+  });
+  const bounds = { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+  const depth = Math.max(...ms.filter(m => !m.strap).map(m => m.depth), 90);
+
+  // Straps that repeat the same line sit on the far face of the wall.
+  const seen = {};
+  ms.filter(m => m.strap).forEach(m => {
+    const key = [m.x0, m.y0, m.x1, m.y1].map(v => Math.round(v)).join("/");
+    const rev = [m.x1, m.y1, m.x0, m.y0].map(v => Math.round(v)).join("/");
+    m.face = (seen[key] || seen[rev]) ? 1 : 0;
+    seen[key] = true;
+  });
+
+  let steps;
+  const given = item.steps || [];
+  if (given.length && given.every(s => ms[s.i] && ms[s.i].label === s.label)) {
+    // The sequence worked out by the Uniqube tool - the same one Revit shows.
+    steps = given.map(s => {
+      const m = ms[s.i];
+      m.name = s.name; m.face = s.face; m.group = STAGE_GROUP[s.stage] ?? m.group;
+      return { member: m, fixes: s.fixes, text: bold(s.text), position: s.position,
+               openSide: s.open_side, landsOn: s.lands_on, stage: s.stage_name };
+    });
+  } else {
+    const order = ms.slice().sort((a, b) => {
+      if (a.group !== b.group) return GROUP_ORDER[a.group] - GROUP_ORDER[b.group];
+      if (a.group === 7 && a.face !== b.face) return a.face - b.face;
+      if (a.group === 0 || a.group === 1 || a.group === 4) return (a.my - b.my) || (a.mx - b.mx);
+      return (a.mx - b.mx) || (a.my - b.my) || (a.index - b.index);
+    });
+    steps = order.map((m, i) => ({
+      member: m, fixes: fixPoints(m, order.slice(0, i)), text: instruction(m, bounds),
+      position: position(m, bounds), openSide: intoPanel(m, bounds) ? "into the panel" : sideWord(m),
+      landsOn: [], stage: GROUP_STAGE[m.group],
+    }));
+  }
+  steps.forEach((s, i) => { s.member.step = i; });
+  return {
+    name: item.name || prog.job || "Panel", file: item.file || "", quantity: item.quantity || 1,
+    job: prog.job, members: ms, steps, bounds, depth, profile: item.profile || profileTag(ms),
+  };
+}
+
+const STAGE_GROUP = { tracks: 0, top: 1, end: 2, studs: 3, openings: 4, noggins: 4, webs: 5, straps: 7 };
+const GROUP_STAGE = { 0: "Bottom track in the jig", 1: "Top track", 2: "End studs and packs", 3: "Studs",
+                      4: "Noggins", 5: "Webs and bracing", 6: "Webs and bracing", 7: "Flat straps" };
+// Fallback order for CSVs dropped on the page: the top track caps the frame after the noggins.
+const GROUP_ORDER = { 0: 0, 2: 1, 3: 2, 4: 3, 5: 4, 1: 5, 6: 6, 7: 7 };
+
+function escapeHtml(t) {
+  return String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function bold(text) {
+  return escapeHtml(text).split("**").map((p, i) => i % 2 ? `<b>${p}</b>` : p).join("");
+}
+
+function distToSegment(px, py, m) {
+  const t = Math.max(0, Math.min(m.span, (px - m.x0) * m.ux + (py - m.y0) * m.uy));
+  return Math.hypot(px - (m.x0 + m.ux * t), py - (m.y0 + m.uy * t));
+}
+
+function fixPoints(m, placed) {
+  const pts = [];
+  if (!placed.length) return pts;
+  for (const [name, at] of m.ops) {
+    if (name !== "DIMPLE") continue;
+    const px = m.x0 + m.ux * at, py = m.y0 + m.uy * at;
+    const hit = placed.some(o => (o.strap === m.strap || m.strap) &&
+      distToSegment(px, py, o) <= o.flange / 2 + 3);
+    if (hit && !pts.some(p => Math.hypot(p[0] - px, p[1] - py) < 25)) pts.push([px, py]);
+  }
+  return pts;
+}
+
+function sideWord(m) {
+  if (Math.abs(m.lx) > Math.abs(m.ly)) return m.lx > 0 ? "right" : "left";
+  return m.ly > 0 ? "top" : "bottom";
+}
+
+function intoPanel(m, b) {
+  return (b.cx - m.mx) * m.lx + (b.cy - m.my) * m.ly > 0;
+}
+
+function mm(v) { return Math.round(v).toLocaleString("en-US") + " mm"; }
+
+function position(m, b) {
+  if (m.group === 7 || m.group === 6 || m.group === 5) return "Diagonal";
+  if (m.group === 0) return "Bottom edge";
+  if (m.group === 1) return "Top edge";
+  if (Math.abs(m.uy) > 0.9) return mm(m.mx - b.minX) + " from left";
+  return mm(m.my - b.minY) + " from bottom";
+}
+
+function instruction(m, b) {
+  const open = intoPanel(m, b) ? "Open side faces into the panel." : "Open side faces out of the panel.";
+  const lbl = m.label;
+  switch (m.group) {
+    case 0: return `Lay ${m.name.toLowerCase()} <b>${lbl}</b> in the jig along the bottom edge. ${open}`;
+    case 1: return `Cap the frame with ${m.name.toLowerCase()} <b>${lbl}</b> along the top edge, over the ends of every stud. ${open}`;
+    case 2: return `Stand end stud <b>${lbl}</b> in the bottom track at the ${m.mx < b.cx ? "left" : "right"} end. ${open}`;
+    case 3: return `Stand ${m.name.toLowerCase()} <b>${lbl}</b> in the bottom track, centre at <b>${mm(m.mx - b.minX)}</b> from the left. Open side faces <b>${sideWord(m)}</b>.`;
+    case 4: return `Slot ${m.name.toLowerCase()} <b>${lbl}</b> in between the studs at <b>${mm(m.my - b.minY)}</b> from the bottom. Open side faces <b>${sideWord(m)}</b>.`;
+    case 7: return `Fix flat strap <b>${lbl}</b> diagonally on <b>${m.face ? "the other face (face B)" : "the top face (face A)"}</b>, corner to corner.`;
+    default: return `Place ${m.name.toLowerCase()} <b>${lbl}</b> as shown.`;
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+const canvas = document.getElementById("view");
+const ctx = canvas.getContext("2d");
+const PITCH = 38 * Math.PI / 180, YAW = -6 * Math.PI / 180;
+const STILL = /(^|[#&])still\b/.test(location.hash);
+const COLORS = { now: [247, 144, 44], placed: [160, 171, 184], strap: [125, 140, 158], table: [222, 226, 232] };
+const LIGHT = (() => { const v = [-0.35, -0.55, 1]; const n = Math.hypot(...v); return v.map(x => x / n); })();
+
+function memberQuads(m, panel, lift) {
+  const d = panel.depth, quads = [];
+  const P = (s, w, z) => [m.x0 + m.ux * s + m.lx * w, m.y0 + m.uy * s + m.ly * w, z + lift];
+  const L = m.span, h = m.flange / 2;
+  if (m.strap) {
+    const z = m.face ? -1.5 : d + 1.5;
+    quads.push([P(0, -h, z), P(L, -h, z), P(L, h, z), P(0, h, z)]);
+    return quads;
+  }
+  const lip = Math.min(13, d * 0.14);
+  quads.push([P(0, -h, 0), P(L, -h, 0), P(L, h, 0), P(0, h, 0)]);          // lower flange
+  quads.push([P(0, -h, d), P(L, -h, d), P(L, h, d), P(0, h, d)]);          // upper flange
+  quads.push([P(0, -h, 0), P(L, -h, 0), P(L, -h, d), P(0, -h, d)]);        // web
+  quads.push([P(0, h, 0), P(L, h, 0), P(L, h, lip), P(0, h, lip)]);        // lips
+  quads.push([P(0, h, d - lip), P(L, h, d - lip), P(L, h, d), P(0, h, d)]);
+  return quads;
+}
+
+function box(x0, y0, x1, y1, z0, z1) {
+  return [
+    [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+    [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+    [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+    [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]],
+  ];
+}
+
+function normal(q) {
+  const a = q[0], b = q[1], c = q[3];
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const l = Math.hypot(...n) || 1;
+  return n.map(x => x / l);
+}
+
+function shade(rgb, q, alpha) {
+  const n = normal(q);
+  const k = 0.5 + 0.5 * Math.abs(n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+  return `rgba(${rgb.map(c => Math.round(c * k)).join(",")},${alpha})`;
+}
+
+let camera = null;
+
+function makeCamera(panel, w, h) {
+  const b = panel.bounds, size = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+  const cx = b.cx, cy = b.cy, F = size * 3.2;
+  const cy0 = Math.cos(YAW), sy0 = Math.sin(YAW), cp = Math.cos(PITCH), sp = Math.sin(PITCH);
+  const raw = p => {
+    const x = p[0] - cx, y = p[1] - cy, z = p[2];
+    const rx = x * cy0 - y * sy0, ry = x * sy0 + y * cy0;
+    const sy = ry * cp + z * sp, depth = ry * sp - z * cp;
+    const k = F / (F + depth);
+    return [rx * k, sy * k, depth];
+  };
+  const pad = 260;
+  const corners = [];
+  for (const x of [b.minX - pad, b.maxX + pad]) for (const y of [b.minY - pad - 160, b.maxY + pad])
+    for (const z of [-60, panel.depth + 700]) corners.push(raw([x, y, z]));
+  const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+  const spanX = Math.max(...xs) - Math.min(...xs), spanY = Math.max(...ys) - Math.min(...ys);
+  const s = Math.min(w / spanX, h / spanY) * 0.94;
+  const ox = w / 2 - s * (Math.max(...xs) + Math.min(...xs)) / 2;
+  const oy = h / 2 + s * (Math.max(...ys) + Math.min(...ys)) / 2;
+  return { project: p => { const r = raw(p); return [ox + r[0] * s, oy - r[1] * s, r[2]]; }, scale: s };
+}
+
+function poly(pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+
+function badge(x, y, r, fill, stroke, text, color) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.strokeStyle = stroke; ctx.stroke(); }
+  ctx.fillStyle = color; ctx.font = `700 ${Math.round(r * 1.05)}px Segoe UI, Arial`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y + 1);
+}
+
+function render(now) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); camera = null;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const panel = state.panels[state.panel];
+  if (!panel) return;
+  if (!camera || camera.panel !== panel || camera.w !== w || camera.h !== h) {
+    camera = makeCamera(panel, w, h); camera.panel = panel; camera.w = w; camera.h = h;
+  }
+  const pr = camera.project, b = panel.bounds, steps = panel.steps;
+  const cur = state.step;                                   // == steps.length when finished
+  const t = STILL ? 1 : Math.min(1, (now - state.changed) / 750);
+  const ease = 1 - Math.pow(1 - t, 3);
+
+  // The table is always underneath, so it is painted first, not depth-sorted with the frame.
+  const tp = 220, table = [];
+  for (const q of box(b.minX - tp, b.minY - tp, b.maxX + tp, b.maxY + tp, -70, -2))
+    table.push({ q, fill: shade(COLORS.table, q, 1), stroke: "rgba(100,110,125,.45)" });
+  const stopH = 60, jig = [];
+  for (let x = b.minX + 150; x < b.maxX - 100; x += Math.max(500, (b.maxX - b.minX) / 4))
+    jig.push([x, b.minY - 40, x + 120, b.minY - 4]);
+  for (let y = b.minY + 150; y < b.maxY - 100; y += Math.max(500, (b.maxY - b.minY) / 5))
+    jig.push([b.minX - 40, y, b.minX - 4, y + 120]);
+  const faces = [];
+  for (const [x0, y0, x1, y1] of jig)
+    for (const q of box(x0, y0, x1, y1, -2, stopH)) faces.push({ q, fill: shade([234, 179, 8], q, 1), stroke: "rgba(120,80,0,.5)" });
+
+  steps.forEach((s, i) => {
+    const m = s.member;
+    if (i < cur) {
+      for (const q of memberQuads(m, panel, 0))
+        faces.push({ q, fill: shade(m.strap ? COLORS.strap : COLORS.placed, q, 1), stroke: "rgba(55,65,81,.55)" });
+    } else if (i === cur) {
+      const lift = (1 - ease) * 650;
+      for (const q of memberQuads(m, panel, lift))
+        faces.push({ q, fill: shade(COLORS.now, q, 0.35 + 0.65 * ease), stroke: "rgba(80,30,0,.6)" });
+    } else {
+      for (const q of memberQuads(m, panel, 0)) faces.push({ q, ghost: true });
+    }
+  });
+
+  const drawn = faces.map(f => {
+    const pts = f.q.map(pr);
+    return { f, pts, depth: pts.reduce((a, p) => a + p[2], 0) / pts.length };
+  }).sort((a, b2) => b2.depth - a.depth);
+
+  ctx.lineJoin = "round";
+  const under = table.map(f => {
+    const pts = f.q.map(pr);
+    return { f, pts, depth: pts.reduce((a, p) => a + p[2], 0) / pts.length };
+  }).sort((a, b2) => b2.depth - a.depth);
+  for (const d of under.concat(drawn)) {
+    poly(d.pts);
+    if (d.f.ghost) {
+      ctx.strokeStyle = "rgba(107,114,128,.32)"; ctx.lineWidth = 1; ctx.stroke();
+    } else {
+      ctx.fillStyle = d.f.fill; ctx.fill();
+      ctx.strokeStyle = d.f.stroke; ctx.lineWidth = 0.8; ctx.stroke();
+    }
+  }
+
+  // Position dimension for the member being placed.
+  if (cur < steps.length && ease > 0.6) {
+    const m = steps[cur].member;
+    ctx.save();
+    ctx.globalAlpha = (ease - 0.6) / 0.4;
+    ctx.strokeStyle = "#f7902c"; ctx.fillStyle = "#f7902c"; ctx.lineWidth = 2; ctx.setLineDash([8, 6]);
+    let a = null, c = null, txt = "";
+    if (m.group === 3 || m.group === 2) {
+      a = pr([b.minX, b.minY - 130, 0]); c = pr([m.mx, b.minY - 130, 0]); txt = mm(m.mx - b.minX);
+    } else if (m.group === 4) {
+      a = pr([b.minX - 130, b.minY, 0]); c = pr([b.minX - 130, m.my, 0]); txt = mm(m.my - b.minY);
+    }
+    if (a && Math.hypot(c[0] - a[0], c[1] - a[1]) > 12) {
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.stroke();
+      ctx.setLineDash([]);
+      for (const p of [a, c]) { ctx.beginPath(); ctx.arc(p[0], p[1], 4, 0, Math.PI * 2); ctx.fill(); }
+      ctx.font = "700 18px Segoe UI, Arial"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+      ctx.fillStyle = "#9a4d00";
+      ctx.fillText(txt, (a[0] + c[0]) / 2, (a[1] + c[1]) / 2 - 6);
+    }
+    ctx.restore();
+  }
+
+  // Screw points where the new member meets what is already placed.
+  if (cur < steps.length && ease > 0.85) {
+    const pulse = 0.5 + 0.5 * Math.sin(now / 220);
+    for (const [x, y] of steps[cur].fixes) {
+      const p = pr([x, y, panel.depth + 4]);
+      ctx.beginPath(); ctx.arc(p[0], p[1], 9 + 6 * pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(22,163,74,${0.9 - 0.5 * pulse})`; ctx.lineWidth = 3; ctx.stroke();
+      ctx.beginPath(); ctx.arc(p[0], p[1], 6, 0, Math.PI * 2);
+      ctx.fillStyle = "#16a34a"; ctx.fill();
+    }
+  }
+
+  // Step numbers on every member.
+  const r = Math.max(14, Math.min(26, h / 40));
+  const labels = steps.map((s, i) => {
+    const m = s.member;
+    const p = pr([m.mx, m.my, (m.strap && m.face ? 0 : panel.depth) + 6 + (i === cur ? (1 - ease) * 650 : 0)]);
+    return { i, p, m };
+  });
+  for (const l of labels) {
+    if (l.i === cur) continue;
+    if (l.i < cur) badge(l.p[0], l.p[1], r * 0.8, "#ecfdf3", "#16a34a", String(l.i + 1), "#15803d");
+    else badge(l.p[0], l.p[1], r * 0.8, "rgba(255,255,255,.85)", "#d1d5db", String(l.i + 1), "#9ca3af");
+  }
+  const curLabel = labels[cur];
+  if (curLabel) {
+    const p = curLabel.p;
+    badge(p[0], p[1], r * 1.25, "#f7902c", "#fff", String(cur + 1), "#fff");
+    ctx.font = `700 ${Math.round(r * 1.15)}px Segoe UI, Arial`;
+    const text = curLabel.m.label;
+    const tw = ctx.measureText(text).width;
+    const bx = Math.min(w - tw - 30, p[0] + r * 1.6), by = p[1] - r * 1.25;
+    ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#f7902c"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx - 8, by - 2, tw + 16, r * 2.5 + 4, 6) : ctx.rect(bx - 8, by - 2, tw + 16, r * 2.5 + 4);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#111827"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    ctx.fillText(text, bx, p[1] + 1);
+  }
+}
+
+// ------------------------------------------------------------------ state
+const state = { panels: [], panel: 0, step: 0, changed: 0, playing: false, timer: null };
+const $ = id => document.getElementById(id);
+
+function setPanel(i) {
+  if (!state.panels.length) return refresh();
+  state.panel = (i + state.panels.length) % state.panels.length;
+  state.step = 0; state.changed = performance.now(); camera = null;
+  buildList();
+  refresh();
+}
+
+function setStep(i) {
+  const panel = state.panels[state.panel];
+  if (!panel) return;
+  const n = Math.max(0, Math.min(panel.steps.length, i));
+  if (n === state.step) return;
+  state.step = n; state.changed = performance.now();
+  refresh();
+}
+
+function buildList() {
+  const panel = state.panels[state.panel], list = $("stepList");
+  list.innerHTML = "";
+  state.rows = [];
+  if (!panel) return;
+  let stage = null;
+  panel.steps.forEach((s, i) => {
+    if (s.stage !== stage) {
+      stage = s.stage;
+      const head = document.createElement("div");
+      head.className = "stage";
+      head.textContent = stage;
+      list.appendChild(head);
+    }
+    const row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = `<div class="n">${i + 1}</div><div><span class="l">${escapeHtml(s.member.label)}</span><br>${escapeHtml(s.member.name)} &middot; ${mm(s.member.length)}</div>`;
+    row.onclick = () => { stop(); setStep(i); };
+    list.appendChild(row);
+    state.rows.push(row);
+  });
+  $("stepCount").textContent = `${panel.steps.length} STEPS`;
+}
+
+function refresh() {
+  const panel = state.panels[state.panel];
+  $("empty").style.display = panel ? "none" : "flex";
+  $("panelTotal").textContent = state.panels.length;
+  $("panelIndex").textContent = panel ? state.panel + 1 : 0;
+  ["prevPanel", "nextPanel"].forEach(id => $(id).disabled = state.panels.length < 2);
+  if (!panel) return;
+  const n = panel.steps.length, cur = state.step, done = cur >= n;
+  $("panelName").textContent = panel.name;
+  $("panelTag").innerHTML = panel.profile ? `<span class="tag p${panel.profile}">${panel.profile}</span>` : "";
+  $("panelQty").textContent = panel.quantity > 1 ? `\u00d7${panel.quantity}` : "";
+  $("panelMeta").textContent = [panel.job, `${n} members`, `${mm(panel.bounds.maxX - panel.bounds.minX)} \u00d7 ${mm(panel.bounds.maxY - panel.bounds.minY)}`, panel.file].filter(Boolean).join("  \u00b7  ");
+  $("progress").style.width = (n ? 100 * Math.min(cur, n) / n : 0) + "%";
+  $("stepTotal").textContent = n;
+  $("banner").style.display = done ? "block" : "none";
+  if (done) {
+    $("stepNo").textContent = "\u2713";
+    $("memberLabel").textContent = "Complete";
+    $("memberRole").textContent = "All members placed";
+    $("memberLength").textContent = `${n} members`;
+    $("memberSection").textContent = [...new Set(panel.members.map(m => m.section))].join(", ");
+    $("memberPosition").textContent = "-";
+    $("memberOpen").textContent = "-";
+    $("memberOn").textContent = "-";
+    $("stageText").textContent = "DONE";
+    $("instruction").innerHTML = state.panel < state.panels.length - 1
+      ? "Check every joint is screwed, lift the frame to the line, then press <b>Next panel</b>."
+      : "Check every joint is screwed and lift the frame to the line. This was the last panel.";
+    $("fixText").textContent = "";
+  } else {
+    const s = panel.steps[cur], m = s.member;
+    $("stepNo").textContent = cur + 1;
+    $("memberLabel").textContent = m.label;
+    $("memberRole").textContent = m.name;
+    $("memberLength").textContent = m.length.toFixed(1) + " mm";
+    $("memberSection").textContent = m.section;
+    $("memberPosition").textContent = s.position;
+    $("memberOpen").textContent = s.openSide ? s.openSide.charAt(0).toUpperCase() + s.openSide.slice(1) : "-";
+    $("memberOn").textContent = s.landsOn && s.landsOn.length ? s.landsOn.join(", ") : "Jig";
+    $("stageText").textContent = (s.stage || "").toUpperCase();
+    $("instruction").innerHTML = s.text;
+    const fx = $("fixText");
+    if (s.fixes.length) {
+      fx.className = "fix";
+      fx.textContent = `\u25cf Screw ${s.fixes.length} joint${s.fixes.length === 1 ? "" : "s"} (standard minimum screws)`;
+    } else {
+      fx.className = "fix none";
+      fx.textContent = cur === 0 ? "No screws yet - this is the first member." : "No joint to screw yet.";
+    }
+  }
+  $("prevStep").disabled = cur === 0;
+  $("firstStep").disabled = cur === 0;
+  $("nextStep").disabled = done;
+  $("allStep").disabled = done;
+  const rows = state.rows || [];
+  for (let i = 0; i < rows.length; i++) rows[i].className = "row" + (i < cur ? " done" : i === cur ? " now" : "");
+  const nowRow = rows[Math.min(cur, rows.length - 1)];
+  if (nowRow) nowRow.scrollIntoView({ block: "nearest" });
+  const sel = $("panelSelect");
+  if (sel.options.length !== state.panels.length) {
+    sel.innerHTML = state.panels.map((p, i) => `<option value="${i}">${i + 1}. ${p.name}${p.quantity > 1 ? " \u00d7" + p.quantity : ""}</option>`).join("");
+  }
+  sel.value = String(state.panel);
+  $("playBtn").innerHTML = state.playing ? "&#10074;&#10074; Pause" : "&#9654; Play";
+}
+
+function play() {
+  const panel = state.panels[state.panel];
+  if (!panel) return;
+  if (state.step >= panel.steps.length) setStep(0);
+  state.playing = true;
+  clearInterval(state.timer);
+  state.timer = setInterval(() => {
+    const p = state.panels[state.panel];
+    if (state.step >= p.steps.length) return stop();
+    setStep(state.step + 1);
+    if (state.step >= p.steps.length) stop();
+  }, 2600);
+  refresh();
+}
+
+function stop() { state.playing = false; clearInterval(state.timer); refresh(); }
+
+function addPanels(items) {
+  for (const it of items) {
+    try {
+      const p = buildPanel(it);
+      if (p.steps.length) state.panels.push(p);
+    } catch (e) { console.error(e); }
+  }
+}
+
+// ------------------------------------------------------------------ input
+$("prevPanel").onclick = () => { stop(); setPanel(state.panel - 1); };
+$("nextPanel").onclick = () => { stop(); setPanel(state.panel + 1); };
+$("prevStep").onclick = () => { stop(); setStep(state.step - 1); };
+$("nextStep").onclick = () => { stop(); setStep(state.step + 1); };
+$("firstStep").onclick = () => { stop(); setStep(0); };
+$("allStep").onclick = () => { stop(); setStep(Infinity); };
+$("playBtn").onclick = () => state.playing ? stop() : play();
+$("panelSelect").onchange = e => { stop(); setPanel(parseInt(e.target.value, 10)); };
+$("fullBtn").onclick = toggleFull;
+$("openBtn").onclick = () => $("fileInput").click();
+$("fileInput").onchange = e => loadFiles(e.target.files);
+
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+function loadFiles(files) {
+  const list = [...files].filter(f => /\.csv$/i.test(f.name));
+  const first = state.panels.length;
+  Promise.all(list.map(f => f.text().then(text => ({ name: f.name.replace(/\.csv$/i, "").replace(/_+$/, ""), file: f.name, text }))))
+    .then(items => {
+      items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      addPanels(items);
+      setPanel(state.panels.length > first ? first : state.panel);
+    });
+}
+
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const k = e.key;
+  if (k === "ArrowRight") { stop(); setStep(state.step + 1); }
+  else if (k === "ArrowLeft") { stop(); setStep(state.step - 1); }
+  else if (k === "PageDown" || k === "ArrowDown") { stop(); setPanel(state.panel + 1); }
+  else if (k === "PageUp" || k === "ArrowUp") { stop(); setPanel(state.panel - 1); }
+  else if (k === " ") { state.playing ? stop() : play(); }
+  else if (k === "Home") { stop(); setStep(0); }
+  else if (k === "End") { stop(); setStep(Infinity); }
+  else if (k === "f" || k === "F") toggleFull();
+  else return;
+  e.preventDefault();
+});
+
+["dragenter", "dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); $("empty").classList.add("drag"); }));
+["dragleave", "drop"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); $("empty").classList.remove("drag"); }));
+document.addEventListener("drop", e => loadFiles(e.dataTransfer.files));
+
+if (EMBEDDED && EMBEDDED.panels) addPanels(EMBEDDED.panels);
+// Open at a panel / step with a link such as ASSEMBLY_DISPLAY.html#p=3&s=5
+const hash = new URLSearchParams(location.hash.slice(1));
+setPanel((parseInt(hash.get("p"), 10) || 1) - 1);
+if (hash.get("s")) setStep(hash.get("s") === "end" ? Infinity : parseInt(hash.get("s"), 10) - 1);
+(function frame(now) { render(now); requestAnimationFrame(frame); })(performance.now());
+</script>
+</body>
+</html>

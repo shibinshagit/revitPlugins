@@ -8,6 +8,8 @@ from __future__ import print_function
 
 import os
 
+import uniqube_assembly_display as assembly_display
+
 
 def _is_locked_error(ex):
     """True when the CSV could not be written because something has it open."""
@@ -94,8 +96,17 @@ def write_programs(items, out_dir, log=None):
         written.append((path, count, quantity))
         _log(log, "info", "CNC export %s (%s members, x%s)", path, count, quantity)
 
+    display = None
+    if written:
+        try:
+            display = assembly_display.write_display(out_dir, items)
+        except Exception as ex:
+            _log(log, "error", "could not write the assembly display: %s", ex)
+            errors.append("{}: {}".format(assembly_display.DISPLAY_NAME, ex))
+
     return {
         "out_dir": out_dir,
+        "display": display,
         "written": written,
         "locked": locked,
         "errors": errors,
@@ -128,6 +139,8 @@ def describe(report):
             "" if report["repeats"] == 1 else "s",
             "s" if report["repeats"] == 1 else "",
         )
+    if report.get("display"):
+        summary += "\nAssembly station display: {}".format(os.path.basename(report["display"]))
     if problems:
         summary += "\n{} problem{} - see below.".format(
             problems, "" if problems == 1 else "s"

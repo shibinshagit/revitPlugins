@@ -319,7 +319,17 @@ def writing():
     try:
         out_dir = os.path.join(folder, "CNC")  # does not exist yet
         report = files.write_programs(items, out_dir)
-        names = sorted(os.listdir(out_dir))
+        names = sorted(n for n in os.listdir(out_dir) if n.endswith(".csv"))
+        display = report.get("display")
+        check("the assembly display is written beside the programs",
+              display == os.path.join(out_dir, "ASSEMBLY_DISPLAY.html") and os.path.isfile(display),
+              display)
+        with io.open(display, "r", encoding="utf-8") as handle:
+            page = handle.read()
+        check("the display embeds each distinct panel once, with its quantity",
+              page.count('"name": "ELB-1"') == 2 and page.count('"name": "RT-1"') == 1
+              and '"quantity": 2' in page and "/*UNIQUBE_DATA*/" not in page)
+        check("the report names the display", "ASSEMBLY_DISPLAY.html" in files.describe(report)["summary"])
         check("identical units share a file, a clash gets a suffix", names == [
             "ELB-1_600S162-54(50)_.csv", "ELB-1_600S162-54(50)__2.csv",
             "RT-1_362S162-54(50)_.csv"], names)

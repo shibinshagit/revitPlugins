@@ -84,6 +84,7 @@ from System.Windows.Threading import DispatcherPriority, DispatcherTimer
 
 import uniqube_brand as brand
 import uniqube_cnc_files as files
+import uniqube_station_share as share
 import uniqube_cnc_preview as preview
 
 XAML_NAME = "CncPreviewWindow.xaml"
@@ -159,6 +160,21 @@ def _cut_brush(name):
         brush = _brush("#73" + _op_style(name)[0][3:])
         _OP_BRUSH[key] = brush
     return brush
+
+
+ONLINE_LINK_HOURS = 24
+
+
+def _expiry_words(iso):
+    """'at 14:05 on 18 Dec' in local time, from the server's ISO time."""
+    try:
+        from System import DateTime
+        from System.Globalization import CultureInfo, DateTimeStyles
+
+        when = DateTime.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind).ToLocalTime()
+        return u"at {} on {}".format(when.ToString("HH:mm"), when.ToString("d MMM"))
+    except Exception:
+        return u"in {} hours".format(ONLINE_LINK_HOURS)
 
 
 def _message(ex):
@@ -452,6 +468,16 @@ class CncPreviewWindow(object):
         self.report_summary = find("ReportSummary")
         self.report_details = find("ReportDetails")
         self.report_open_button = find("ReportOpenButton")
+        self.report_display_button = find("ReportDisplayButton")
+        self.report_share_button = find("ReportShareButton")
+        self.share_box = find("ShareBox")
+        self.share_link_text = find("ShareLinkText")
+        self.share_note_text = find("ShareNoteText")
+        self.share_copy_button = find("ShareCopyButton")
+        self.share_firewall_button = find("ShareFirewallButton")
+        self.share_firewall_row = find("ShareFirewallRow")
+        self.share_head_text = find("ShareHeadText")
+        self.report_online_button = find("ReportOnlineButton")
         self.report_close_button = find("ReportCloseButton")
 
     def _wire_events(self):
@@ -463,6 +489,11 @@ class CncPreviewWindow(object):
         self.refresh_button.Click += guard(lambda s, e: self._refresh())
         self.model_bar_button.Click += guard(lambda s, e: self._refresh())
         self.report_open_button.Click += guard(self._on_open_folder)
+        self.report_display_button.Click += guard(self._on_open_display)
+        self.report_share_button.Click += guard(self._on_share_display)
+        self.share_copy_button.Click += guard(self._on_copy_share_link)
+        self.share_firewall_button.Click += guard(self._on_allow_firewall)
+        self.report_online_button.Click += guard(self._on_online_link)
         self.report_close_button.Click += guard(lambda s, e: self._hide_report())
 
         self.job_box.LostFocus += guard(self._on_job_committed)
@@ -1285,8 +1316,40 @@ class CncPreviewWindow(object):
                 pass
         panel = self._entry_now["program"]["components"] if self._entry_now else None
         self._rollform = rollform_window.open_member(
-            comp, owner=self.window, op_color=lambda name: _op_style(name)[0], panel=panel
+            comp, owner=self.window, op_color=lambda name: _op_style(name)[0], panel=panel,
+            assembly=self._assembly_source,
         )
+
+    def _assembly_source(self):
+        """The panels listed now (search and profile filter applied), for the
+        assembly dialog, and where the panel on show sits among them."""
+        import uniqube_cnc_assembly_window as assembly_window
+
+        indexes = []
+        view = self._unit_view
+        for position in range(view.Count):
+            indexes.append(int(view[position]["Index"]))
+        if self._current is not None and self._current not in indexes:
+            indexes.insert(0, self._current)
+        job = self._job()
+        units = self._units
+
+        def load(position, done):
+            index = indexes[position]
+
+            def ready(entry):
+                if entry["error"] or entry["program"] is None:
+                    done(None, entry["error"] or "no program")
+                else:
+                    done(entry["program"]["components"], None)
+
+            self._request_entry(index, job, ready, urgent=True)
+
+        source = assembly_window.PanelSource(
+            [u"{}".format(units[i].get("name") or "") for i in indexes], load,
+            [units[i].get("profile") or "" for i in indexes])
+        start = indexes.index(self._current) if self._current in indexes else 0
+        return source, start
 
     def _on_select_in_revit(self, sender, args):
         comp = self._component()
@@ -2333,6 +2396,17 @@ class CncPreviewWindow(object):
         self.report_details.Visibility = (
             Visibility.Visible if info["details"] else Visibility.Collapsed
         )
+        self.report_display_button.Visibility = (
+            Visibility.Visible if report.get("display") else Visibility.Collapsed
+        )
+        self.report_share_button.Visibility = self.report_display_button.Visibility
+        self.report_online_button.Visibility = self.report_display_button.Visibility
+        self.report_online_button.Content = u"Online link"
+        self.report_online_button.IsEnabled = True
+        self.share_box.Visibility = Visibility.Collapsed
+        if report.get("display") and share.is_running():
+            # Already shared: the laptop gets this export on its next refresh.
+            self._share(report["display"])
         self.report_overlay.Visibility = Visibility.Visible
         self.report_close_button.Focus()
         self._status(info["summary"].split("\n")[0])
@@ -2349,6 +2423,110 @@ class CncPreviewWindow(object):
             )
         except Exception as ex:
             self._status(u"Could not open the folder: {}".format(_message(ex)))
+
+    def _on_open_display(self, sender, args):
+        if self.report is None or not self.report.get("display"):
+            return
+        try:
+            _process_class().Start(self.report["display"])
+        except Exception as ex:
+            self._status(u"Could not open the assembly display: {}".format(_message(ex)))
+
+    def _on_share_display(self, sender, args):
+        if self.report is None or not self.report.get("display"):
+            return
+        self._share(self.report["display"])
+
+    def _share(self, path):
+        """Serve the display on the network and show the link to open."""
+        try:
+            links = share.share(path)
+        except Exception as ex:
+            self._status(u"Could not share the assembly display: {}".format(_message(ex)))
+            return
+        self.share_link_text.Text = links[0] if links else u"-"
+        others = u"  Other addresses of this PC: {}.".format(u", ".join(links[1:])) if len(links) > 1 else u""
+        self.share_note_text.Text = (
+            u"Type this link into the browser on the laptop - it must be on the same Wi-Fi as this PC. "
+            u"Keep Revit open while the station is using it. After a new export, refresh the page there. "
+            u"If Windows asks, allow Revit on private networks.{}".format(others))
+        self.share_head_text.Text = u"OPEN ON THE ASSEMBLY LAPTOP - SAME WI-FI"
+        self.share_firewall_row.Visibility = Visibility.Visible
+        self.share_copy_button.Content = u"Copy link"
+        self.share_box.Visibility = Visibility.Visible
+        self.report_share_button.Content = u"Sharing on Wi-Fi"
+        self._status(u"Assembly display shared at {}".format(self.share_link_text.Text))
+
+    def _on_online_link(self, sender, args):
+        """Upload the display to the UniQube server for a temporary public link."""
+        if self.report is None or not self.report.get("display"):
+            return
+        import uniqube_secrets
+
+        api, email, password, _frontend = uniqube_secrets.uniqube_config_for("live")
+        if not email or not password:
+            self._status(u"No UniQube account is set up for this PC - add it in vibe_secrets.json "
+                         u"(the same sign-in Publish uses).")
+            return
+        self.report_online_button.IsEnabled = False
+        self.report_online_button.Content = u"Making link..."
+        self._status(u"Uploading the assembly display to {}...".format(api))
+        self._pump()
+        try:
+            import uniqube_client
+
+            token = uniqube_client.login(api, email, password)
+            made = uniqube_client.create_station_share(
+                api, token, self.report["display"],
+                title=self.job_box.Text or u"", hours=ONLINE_LINK_HOURS)
+        except Exception as ex:
+            self.report_online_button.IsEnabled = True
+            self.report_online_button.Content = u"Online link"
+            self._status(u"Could not make the online link: {}".format(_message(ex)))
+            return
+        self.share_head_text.Text = u"OPEN ON ANY DEVICE WITH INTERNET"
+        self.share_link_text.Text = made["url"]
+        self.share_note_text.Text = (
+            u"Works on the assembly laptop, a tablet or a phone - no Wi-Fi setup and no sign-in. "
+            u"Anyone with the link can open it, so share it only with the station. "
+            u"It expires {}; make a new link after the next export.".format(_expiry_words(made.get("expiresAt"))))
+        self.share_firewall_row.Visibility = Visibility.Collapsed
+        self.share_copy_button.Content = u"Copy link"
+        self.share_box.Visibility = Visibility.Visible
+        self.report_online_button.Content = u"Online link made"
+        self._status(u"Online assembly link: {}".format(made["url"]))
+
+    def _on_allow_firewall(self, sender, args):
+        """Add the inbound rule as administrator (Windows asks first)."""
+        from System.Diagnostics import ProcessStartInfo, ProcessWindowStyle
+
+        info = ProcessStartInfo("netsh", share.firewall_arguments())
+        info.UseShellExecute = True
+        info.Verb = "runas"
+        info.WindowStyle = ProcessWindowStyle.Hidden
+        try:
+            process = _process_class().Start(info)
+            process.WaitForExit(15000)
+            ok = process.HasExited and process.ExitCode == 0
+        except Exception as ex:
+            self._status(u"The firewall was not changed: {}".format(_message(ex)))
+            return
+        if ok:
+            self.share_firewall_button.Content = u"Allowed"
+            self.share_firewall_button.IsEnabled = False
+            self._status(u"Firewall allows the assembly display - refresh the page on the laptop.")
+        else:
+            self._status(u"The firewall was not changed. Ask IT to allow TCP ports {}-{} "
+                         u"inbound on this PC.".format(share.DEFAULT_PORT,
+                                                       share.DEFAULT_PORT + share.PORT_TRIES - 1))
+
+    def _on_copy_share_link(self, sender, args):
+        try:
+            from System.Windows import Clipboard
+            Clipboard.SetText(self.share_link_text.Text)
+            self.share_copy_button.Content = u"Copied"
+        except Exception as ex:
+            self._status(u"Could not copy the link: {}".format(_message(ex)))
 
     # ------------------------------------------------------------- lifecycle
     def _on_loaded(self, sender, args):

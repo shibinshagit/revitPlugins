@@ -25,7 +25,7 @@ from System.IO import File
 from System.IO import Path as IOPath
 from System.Windows import CornerRadius, FontWeights, GridLength, Point, Size, Thickness
 from System.Windows import VerticalAlignment, Visibility
-from System.Windows.Controls import Border, Canvas, Grid, StackPanel, TextBlock
+from System.Windows.Controls import Border, Canvas, Grid, StackPanel, TextBlock, WrapPanel
 from System.Windows.Controls import ColumnDefinition, Orientation
 from System.Windows.Input import Cursors, Key, Keyboard, ModifierKeys, MouseButton
 from System.Windows.Markup import XamlReader
@@ -82,11 +82,11 @@ VIEWS = {
 PANEL_VIEW = (-math.pi / 2.0 - 0.35, 0.22)
 # kind -> (background, text, border, leader)
 LABEL_STYLES = {
-    "current": ("#FFF7902C", "#FF16171B", "#FFF7902C", "#FFF7902C"),
-    "next": ("#E6111318", "#FFF7902C", "#FFF7902C", "#B3F7902C"),
-    "done": ("#F2FFFFFF", "#FF111827", "#FFD1D5DB", "#B3FFFFFF"),
-    "length": ("#FF03061E", "#FFFFFFFF", "#FF03061E", "#FF03061E"),
-        "machine": ("#B3111318", "#FFD5DAE1", "#B3111318", "#00000000"),
+    "current": ("#FFF7902C", "#FFFFFFFF", "#FFF7902C", "#FFF7902C"),
+    "next": ("#FFFFF4E2", "#FF9A4D00", "#FFF7902C", "#B3F7902C"),
+    "done": ("#F7FFFFFF", "#FF111827", "#FFD1D5DB", "#FF9CA3AF"),
+    "length": ("#FF1F2937", "#FFFFFFFF", "#FF1F2937", "#FF1F2937"),
+    "machine": ("#E6FFFFFF", "#FF374151", "#FFD1D5DB", "#00000000"),
 }
 MONO = FontFamily("Consolas")
 UI_FONT = FontFamily("Segoe UI")
@@ -97,12 +97,12 @@ MATERIALS = {
     "stock": ("#FFA9B1BA", "#FF9AA3AD", 40.0),
     "mark:DIMPLE": ("#FF1D4ED8", "#FF8FB0FF", 30.0),
     "mark:SWAGE": ("#FFD97706", "#FFFFD08A", 30.0),
-    "frame": ("#FF3C4A46", "#FF55635F", 20.0),
-    "bed": ("#FF2C3136", None, 0.0),
+    "frame": ("#FF52606B", "#FF7A8893", 20.0),
+    "bed": ("#FF454D57", None, 0.0),
     "roller": ("#FF9AA3AD", "#FFFFFFFF", 80.0),
     "tool": ("#FFF7902C", "#FFFFD9A8", 40.0),
     "coil": ("#FF8E979F", "#FFD5DBE1", 50.0),
-    "table": ("#FF464C54", None, 0.0),
+    "table": ("#FF636B75", None, 0.0),
     "strap": ("#FF8FA3B8", "#FFFFFFFF", 40.0),
     "selected": ("#FFF7B267", "#FFFFE2BF", 50.0),
 }
@@ -118,6 +118,8 @@ TEXT = "#FF111827"
 MUTED = "#FF6B7280"
 CURRENT_BG = "#FFFFF4E2"
 DONE_TEXT = "#FF15803D"
+PLAY_TEXT = u"\u25B6  Play"
+PAUSE_TEXT = u"\u275A\u275A  Pause"
 
 
 def _brush(code):
@@ -176,11 +178,16 @@ class RollformWindow(object):
     owner      the window that opened this one, or None
     op_color   callable(operation name) -> "#AARRGGBB" for the sequence list
     panel      every component of the member's panel, for the whole-panel view
+    assembly   callable() -> (PanelSource, start index) for the assembly
+               dialog's panel list; None shows this panel alone
     """
 
-    def __init__(self, comp, owner=None, op_color=None, xaml_path=None, panel=None):
+    def __init__(self, comp, owner=None, op_color=None, xaml_path=None, panel=None,
+                 assembly=None):
         self.comp = comp
         self.panel = list(panel) if panel else [comp]
+        self._assembly_source = assembly
+        self.assembly_view = None
         self._op_color = op_color or (lambda name: MUTED)
         self._mode = "line"
         self._panel_scene = None
@@ -223,14 +230,19 @@ class RollformWindow(object):
                      "LabelOps", "LabelMachine", "NavZoomIn", "NavZoomOut", "NavFit",
                      "NavIso", "NavTop", "NavSide", "NavEnd", "NavLeft", "NavRight",
                      "HudBox", "GoPanel", "NavPad", "HintBox", "ResultButton",
-                     "PanelButton", "ExplodeBox", "ExplodeSlider", "PanelBackButton"):
+                     "PanelButton", "ExplodeBox", "ExplodeSlider", "PanelBackButton",
+                     "AssemblyButton", "ProfileTag", "ProfileTagText", "RunProgress",
+                     "StrokeCountText", "LeadText", "ModeText", "RoleText", "SectionText",
+                     "SteelText", "StripText", "LengthText", "OpsText"):
             setattr(self, "_" + name, find(name))
         self._speed_buttons = [(find(name), value) for name, value in SPEEDS]
         self._presets = {"line": self._ViewLine, "press": self._ViewPress,
                          "stands": self._ViewStands, "section": self._ViewSection,
                          "shear": self._ViewShear}
         try:
-            brand.load_logo(self._BrandLogo, dark=True, header=True)
+            if brand.load_logo(self._BrandLogo, dark=False, header=True):
+                self._BrandLogo.Visibility = Visibility.Visible
+                self._BrandLogo.Margin = Thickness(0, 0, 0, 4)
         except Exception:
             pass
 
@@ -265,7 +277,7 @@ class RollformWindow(object):
     def _build_scene(self):
         parts = rollform.machine(self.profile, self.comp["length"])
         group = Model3DGroup()
-        group.Children.Add(AmbientLight(ColorConverter.ConvertFromString("#FF5A6068")))
+        group.Children.Add(AmbientLight(ColorConverter.ConvertFromString("#FF6E747C")))
         group.Children.Add(DirectionalLight(ColorConverter.ConvertFromString("#FFFFFFFF"),
                                             Vector3D(-0.35, 0.55, -0.75)))
         group.Children.Add(DirectionalLight(ColorConverter.ConvertFromString("#FF707884"),
@@ -304,30 +316,44 @@ class RollformWindow(object):
 
     def _fill_texts(self):
         comp, prof = self.comp, self.profile
+        import uniqube_cnc_assembly as assembly
+        import uniqube_cnc_assembly_window as assembly_window
+
         count = len(comp["ops"])
-        self._TitleText.Text = u"Roll forming   {}".format(comp["label"])
-        self._SubtitleText.Text = u"{}   {}   length {} mm   {} operation{}".format(
-            comp["section"], comp["role"], comp["text"]["length"], count,
-            "" if count == 1 else "s")
+        strokes = len(self.line["groups"])
+        role = assembly.classify(comp)[2] or comp["role"] or "Member"
+        self._TitleText.Text = comp["label"]
+        self._SubtitleText.Text = u"{}  \u00b7  {}  \u00b7  {} mm  \u00b7  {} operation{} in {} press stroke{}".format(
+            role, comp["section"], comp["text"]["length"], count, "" if count == 1 else "s",
+            strokes, "" if strokes == 1 else "s")
+        tag = assembly_window._profile_of([comp])
+        if tag:
+            self._ProfileTagText.Text = tag
+            self._ProfileTag.Background = _brush(assembly_window.PROFILE_COLOURS.get(tag, "#FF4B5563"))
+        else:
+            self._ProfileTag.Visibility = Visibility.Collapsed
         self._MemberText.Text = comp["label"]
-        self._ProfileText.Text = (
-            u"C {} web x {} flange x {} lip, {} mm steel\n"
-            u"Flat strip {} mm wide, length {} mm\n"
-            u"{} press stroke{}"
-        ).format(preview.fmt_overall(prof["web"]), preview.fmt_overall(prof["flange"]),
-                 preview.fmt_overall(prof["lip"]), preview.fmt(prof["thickness"]),
-                 preview.fmt_overall(prof["strip"]), comp["text"]["length"],
-                 len(self.line["groups"]), "" if len(self.line["groups"]) == 1 else "s")
+        self._RoleText.Text = role
+        self._SectionText.Text = comp["section"]
+        self._ProfileText.Text = u"C {} web \u00d7 {} flange \u00d7 {} lip".format(
+            preview.fmt_overall(prof["web"]), preview.fmt_overall(prof["flange"]),
+            preview.fmt_overall(prof["lip"]))
+        self._SteelText.Text = u"{} mm".format(preview.fmt(prof["thickness"]))
+        self._StripText.Text = u"{} mm wide".format(preview.fmt_overall(prof["strip"]))
+        self._LengthText.Text = u"{} mm".format(comp["text"]["length"])
+        self._OpsText.Text = u"{} in {} press stroke{}".format(count, strokes, "" if strokes == 1 else "s")
+        self._StrokeCountText.Text = u"{} STROKE{}".format(strokes, "" if strokes == 1 else "S")
 
     def _fill_sequence(self):
         self._rows = []
         mono = FontFamily("Consolas")
         for number, group in enumerate(self.line["groups"], 1):
             row = Border()
-            row.CornerRadius = CornerRadius(4)
-            row.Padding = Thickness(8, 5, 8, 5)
+            row.CornerRadius = CornerRadius(5)
+            row.Padding = Thickness(8, 6, 8, 6)
+            row.Margin = Thickness(0, 0, 0, 1)
             grid = Grid()
-            for width in (26.0, 74.0):
+            for width in (30.0, 76.0):
                 column = ColumnDefinition()
                 column.Width = GridLength(width)
                 grid.ColumnDefinitions.Add(column)
@@ -341,8 +367,7 @@ class RollformWindow(object):
             station.FontFamily = mono
             station.Foreground = _brush(TEXT)
             Grid.SetColumn(station, 1)
-            names = StackPanel()
-            names.Orientation = Orientation.Horizontal
+            names = WrapPanel()
             Grid.SetColumn(names, 2)
             seen = []
             for op_index in group["ops"]:
@@ -358,9 +383,13 @@ class RollformWindow(object):
                 label = TextBlock()
                 label.Text = name
                 label.Foreground = _brush(TEXT)
-                label.Margin = Thickness(0, 0, 10, 0)
-                names.Children.Add(dot)
-                names.Children.Add(label)
+                label.FontSize = 12
+                chip = StackPanel()
+                chip.Orientation = Orientation.Horizontal
+                chip.Margin = Thickness(0, 0, 10, 0)
+                chip.Children.Add(dot)
+                chip.Children.Add(label)
+                names.Children.Add(chip)
             for child in (index_text, station, names):
                 grid.Children.Add(child)
             row.Child = grid
@@ -393,6 +422,7 @@ class RollformWindow(object):
         self._ResultButton.Click += guard(lambda s, e: self.show_result())
         self._PanelButton.Click += guard(lambda s, e: self.show_panel())
         self._PanelBackButton.Click += guard(lambda s, e: self.leave_panel())
+        self._AssemblyButton.Click += guard(lambda s, e: self.open_assembly())
         self._ExplodeSlider.ValueChanged += guard(lambda s, e: self._explode())
         self._TimeSlider.ValueChanged += guard(self._on_slider)
         for button, value in self._speed_buttons:
@@ -434,12 +464,12 @@ class RollformWindow(object):
             self._t = 0.0
         self._playing = True
         self._last = self._clock.Elapsed.TotalSeconds
-        self._PlayButton.Content = "Pause"
+        self._PlayButton.Content = PAUSE_TEXT
         self._dirty = True
 
     def pause(self):
         self._playing = False
-        self._PlayButton.Content = "Play"
+        self._PlayButton.Content = PLAY_TEXT
 
     def toggle(self):
         if self._playing:
@@ -483,9 +513,29 @@ class RollformWindow(object):
         self._unpick_presets()
         count = len(self.panel)
         self._PhaseText.Text = u"Whole panel - {} member{}".format(count, "" if count == 1 else "s")
-        self._StandsText.Text = u"{} in orange".format(self.comp["label"])
-        self._CountText.Text = u"slide to pull the members apart"
+        self._StandsText.Text = u"{} picked out in orange".format(self.comp["label"])
+        self._CountText.Text = u"All formed and cut"
+        self._LeadText.Text = u"Use the slider to pull the members apart"
+        self._ModeText.Text = u"WHOLE PANEL"
         self._fit_panel(animate=False)
+
+    def open_assembly(self):
+        """The assembly sequence dialog, starting at this member's panel."""
+        import uniqube_cnc_assembly_window as assembly_window
+
+        self.pause()
+        if self.assembly_view is not None:
+            try:
+                self.assembly_view.window.Close()
+            except Exception:
+                pass
+        if self._assembly_source is not None:
+            source, start = self._assembly_source()
+        else:
+            name = self.comp["label"].rsplit("-", 1)[0] or self.comp["label"]
+            source, start = assembly_window.static_source([(name, self.panel)]), 0
+        self.assembly_view = assembly_window.open_assembly(source, start, owner=self.window)
+        return self.assembly_view
 
     def leave_panel(self):
         if self._mode != "panel":
@@ -495,6 +545,7 @@ class RollformWindow(object):
         self._root.Children.Add(self._line_group)
         self._ExplodeBox.Visibility = Visibility.Collapsed
         self._PanelButton.IsEnabled = True
+        self._ModeText.Text = u"ON THE LINE"
         self._shown_group = self._shown_punched = None
         self._preset("line", animate=False)
         self._dirty = True
@@ -583,6 +634,7 @@ class RollformWindow(object):
         finally:
             self._syncing = False
         self._TimeText.Text = u"{:5.1f} / {:.1f} s".format(state["t"], self.line["duration"])
+        self._RunProgress.Value = state["t"] / max(1e-6, self.line["duration"])
 
     def _member_centre(self, state):
         return (state["head"] - self.comp["length"] / 2.0
@@ -603,8 +655,8 @@ class RollformWindow(object):
         else:
             where = "Through the stands"
         self._StandsText.Text = where
-        self._CountText.Text = u"stroke {} / {}    lead end at {} mm".format(
-            state["punched"], len(self.line["groups"]), preview.fmt(state["head"]))
+        self._CountText.Text = u"{} of {}".format(state["punched"], len(self.line["groups"]))
+        self._LeadText.Text = u"{} mm from the press".format(preview.fmt(state["head"]))
         if state["punched"] != self._shown_punched or state["group"] != self._shown_group:
             self._shown_punched, self._shown_group = state["punched"], state["group"]
             self._mark_rows(state)
@@ -859,6 +911,8 @@ class RollformWindow(object):
                 self.leave_panel()
             else:
                 self.show_panel()
+        elif key == Key.A:
+            self.open_assembly()
         elif key == Key.Home:
             self._preset("line")
         elif key == Key.Left:
@@ -957,8 +1011,7 @@ class RollformWindow(object):
                 wanted.append((text, "machine", None, point))
         basis = self._basis()
         width, height, _scale = self._scale()
-        panels = [self._box(panel) for panel in
-                  (self._HudBox, self._GoPanel, self._NavPad, self._HintBox, self._ExplodeBox)]
+        panels = [self._box(panel) for panel in (self._NavPad, self._ExplodeBox)]
         placed = []
         used = 0
         for text, kind, op, point in wanted:
@@ -1044,10 +1097,11 @@ def _unit(v):
     return (v[0] / length, v[1] / length, v[2] / length)
 
 
-def open_member(comp, owner=None, op_color=None, panel=None):
+def open_member(comp, owner=None, op_color=None, panel=None, assembly=None):
     """Open the roll forming view of ``comp`` and start it playing.
-    ``panel`` is every component of its panel, for the whole-panel view."""
-    view = RollformWindow(comp, owner=owner, op_color=op_color, panel=panel)
+    ``panel`` is every component of its panel, for the whole-panel view;
+    ``assembly`` gives the panel list of the assembly dialog."""
+    view = RollformWindow(comp, owner=owner, op_color=op_color, panel=panel, assembly=assembly)
     view.show()
     view.play()
     return view
