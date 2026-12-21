@@ -321,24 +321,16 @@ def _is_inclined(rec):
     return not _is_level(dx, dy) and not _is_level(dy, dx)
 
 
-# Only this BIMSF family is chamfered at both ends. Wall braces and other
-# sloping C-sections stay square; floor/roof truss webs already get
-# END_TRUSS from build_truss_operations.
-CHAMFER_FAMILY = "BIMSF-SSMA-S-Truss"
-
-
-def _is_chamfer_member(rec):
-    return (rec.get("family") or "").strip().upper() == CHAMFER_FAMILY.upper()
-
-
 def _chamfer_inclined_ends(records):
-    """END_TRUSS at both ends of inclined BIMSF-SSMA-S-Truss members only.
+    """END_TRUSS at both ends of every inclined member (braces, truss webs,
+    sloping studs), whatever its family.
 
     The machine chamfers those end corners so they clear the member they
-    land on. Other inclined framing (wall braces, straps) is left square.
+    land on. Level and upright members stay square; flat straps are not
+    roll formed.
     """
     for rec in records:
-        if _is_inclined(rec) and _is_chamfer_member(rec) and not _is_flat_strap(rec):
+        if _is_inclined(rec) and not _is_flat_strap(rec):
             ops = list(rec["ops"]) + [(OP_END_TRUSS, 0.0), (OP_END_TRUSS, rec["length"])]
             rec["ops"] = _finish_operations(ops, rec["length"])
 
