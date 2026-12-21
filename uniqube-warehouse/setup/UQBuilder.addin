@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>UQ Builder</Name>
+    <Assembly>{ASSEMBLY}</Assembly>
+    <AddInId>8f2b6a51-3c1e-4d7a-9b0e-6a1f5c2d7e20</AddInId>
+    <FullClassName>UQ.Revit.App</FullClassName>
+    <VendorId>UNIQUBE</VendorId>
+    <VendorDescription>UNIQUBE sigma warehouse system: frame modelling, fabrication and CNC files</VendorDescription>
+  </AddIn>
+</RevitAddIns>
