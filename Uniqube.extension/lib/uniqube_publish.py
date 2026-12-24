@@ -14,7 +14,7 @@ from pyrevit import revit, forms, script
 from uniqube_text import ascii_message, as_unicode, exception_text, safe_traceback
 
 logger = script.get_logger()
-PUBLISH_BUILD = "2026-08-17f"
+PUBLISH_BUILD = "2026-12-24a"
 
 DISCIPLINE_OPTIONS = [
     "Architecture",

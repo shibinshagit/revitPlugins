@@ -15,6 +15,7 @@ MEP prep workflow:
 
 from __future__ import print_function
 
+import re
 from collections import defaultdict
 
 from Autodesk.Revit.DB import (
@@ -103,6 +104,88 @@ def panel_display_name(raw):
     return text
 
 
+_TRUSS_TYPE_RE = re.compile(r"^((?:RT|FT)[-_]?\d+)", re.IGNORECASE)
+
+
+def _assembly_name(asm):
+    try:
+        return (asm.Name or "").strip()
+    except Exception:
+        return ""
+
+
+def _is_truss_assembly(doc, asm):
+    """Roof and floor trusses are assemblies named RT-1 / FT-1001, or members tagged TRUSS."""
+    if _TRUSS_TYPE_RE.match(_assembly_name(asm)):
+        return True
+    try:
+        member_ids = asm.GetMemberIds()
+    except Exception:
+        return False
+    for mid in member_ids:
+        try:
+            member = doc.GetElement(mid)
+        except Exception:
+            member = None
+        if member is None:
+            continue
+        bimsf = (_param_string(member, PARAM_NAME) or "").upper()
+        if bimsf == "TRUSS":
+            return True
+        try:
+            family = member.Symbol.Family.Name or ""
+        except Exception:
+            family = ""
+        if "TRUSS" in family.upper():
+            return True
+    return False
+
+
+def _truss_type_key(asm):
+    name = panel_display_name(_assembly_name(asm))
+    match = _TRUSS_TYPE_RE.match(name)
+    if match:
+        return match.group(1).upper().replace("_", "-")
+    return name or "RT"
+
+
+def truss_instance_marks(doc):
+    """One publish mark per truss assembly instance.
+
+    Revit stores the type name on every copy (69 assemblies are all named RT-1)
+    and tags the members TRUSS. The software groups by mark, so those copies
+    must leave publish as RT-1-01, RT-1-02, ... The model itself is not changed.
+    Returns (assembly_id -> mark, member_id -> mark).
+    """
+    groups = defaultdict(list)
+    if AssemblyInstance is None:
+        return {}, {}
+    try:
+        assemblies = FilteredElementCollector(doc).OfClass(AssemblyInstance).ToElements()
+    except Exception:
+        return {}, {}
+    for asm in assemblies:
+        if not _is_truss_assembly(doc, asm):
+            continue
+        groups[_truss_type_key(asm)].append(asm)
+
+    assembly_marks = {}
+    member_marks = {}
+    for key, items in groups.items():
+        items.sort(key=lambda a: int(a.Id.IntegerValue))
+        width = max(2, len(str(len(items))))
+        for index, asm in enumerate(items, 1):
+            mark = "{0}-{1:0{2}d}".format(key, index, width)
+            assembly_marks[int(asm.Id.IntegerValue)] = mark
+            try:
+                member_ids = asm.GetMemberIds()
+            except Exception:
+                continue
+            for mid in member_ids:
+                member_marks[int(mid.IntegerValue)] = mark
+    return assembly_marks, member_marks
+
+
 def _to_ifc_guid(unique_id):
     if _uce is not None:
         try:
@@ -129,6 +212,7 @@ def build_bimsf_map(doc):
     seen = set()
     # Assemblies with BIMSF - expand to members after first pass (FT / truss assemblies)
     assembly_seeds = []  # (assembly_element, bimsf, display)
+    assembly_marks, member_marks = truss_instance_marks(doc)
 
     def _add_element(element, bimsf, display=None, panel_name=None):
         try:
@@ -189,7 +273,18 @@ def build_bimsf_map(doc):
         except Exception:
             continue
         for element in collector:
-            bimsf = _param_string(element, PARAM_NAME)
+            try:
+                eid = int(element.Id.IntegerValue)
+            except Exception:
+                eid = None
+            # Truss copies share a type name and their members are tagged TRUSS.
+            # The publish mark is the assembly instance, not the shared tag.
+            if eid is not None and eid in member_marks:
+                bimsf = member_marks[eid]
+            elif eid is not None and eid in assembly_marks:
+                bimsf = assembly_marks[eid]
+            else:
+                bimsf = _param_string(element, PARAM_NAME)
             if not bimsf:
                 # Assemblies / trusses sometimes carry the id only on Mark (e.g. FT-1001)
                 try:
