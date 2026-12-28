@@ -835,8 +835,14 @@ def _truss_joints(records):
             px, py = hit
             lean = 0
             if other["role"] == "Web":
+                # Which way the web leans, measured along the chord itself,
+                # so a sloping top chord reads the same as a level one.
+                cdx = chord["x1"] - chord["x0"]
+                cdy = chord["y1"] - chord["y0"]
                 mid_x = 0.5 * (other["x0"] + other["x1"])
-                lean = 1 if mid_x > px else -1
+                mid_y = 0.5 * (other["y0"] + other["y1"])
+                proj = (mid_x - px) * cdx + (mid_y - py) * cdy
+                lean = 1 if proj > 0 else -1
             joints[chord["id"]].append(
                 {
                     "station": _station(chord, px, py),
@@ -844,7 +850,28 @@ def _truss_joints(records):
                     "lean": lean,
                 }
             )
+            # The same crossing, measured along the web or support, so its
+            # own dimple can sit on the chord centreline.
+            joints[other["id"]].append(
+                {"station": _station(other, px, py), "kind": chord["role"]}
+            )
     return joints
+
+
+def _truss_end_dimples(joints_for_member, length, fallback):
+    """Dimple stations at the start and far end of a web or support.
+
+    Each end takes the chord crossing nearest that end (crossings in its
+    own half of the member). An end with no chord crossing keeps the fixed
+    FT-1 offset ``fallback``.
+    """
+    half = 0.5 * length
+    start = [j["station"] for j in joints_for_member if j["station"] < half]
+    far = [j["station"] for j in joints_for_member if j["station"] >= half]
+    return (
+        min(start) if start else fallback,
+        max(far) if far else length - fallback,
+    )
 
 
 def build_truss_operations(member, joints_for_member):
@@ -854,24 +881,30 @@ def build_truss_operations(member, joints_for_member):
     ops = []
 
     if role == "Support":
+        start_dimple, far_dimple = _truss_end_dimples(
+            joints_for_member, length, TRUSS_SUPPORT_DIMPLE
+        )
         ops.extend(
             [
-                (OP_DIMPLE, TRUSS_SUPPORT_DIMPLE),
+                (OP_DIMPLE, start_dimple),
                 (OP_SWAGE, TRUSS_SUPPORT_SWAGE),
                 (OP_SWAGE, length - TRUSS_SUPPORT_SWAGE),
-                (OP_DIMPLE, length - TRUSS_SUPPORT_DIMPLE),
+                (OP_DIMPLE, far_dimple),
             ]
         )
     elif role == "Web":
+        start_dimple, far_dimple = _truss_end_dimples(
+            joints_for_member, length, TRUSS_WEB_DIMPLE
+        )
         ops.extend(
             [
                 (OP_END_TRUSS, 0.0),
-                (OP_DIMPLE, TRUSS_WEB_DIMPLE),
+                (OP_DIMPLE, start_dimple),
                 (OP_SWAGE, TRUSS_WEB_SWAGE_A),
                 (OP_SWAGE, TRUSS_WEB_SWAGE_B),
                 (OP_SWAGE, length - TRUSS_WEB_SWAGE_B),
                 (OP_SWAGE, length - TRUSS_WEB_SWAGE_A),
-                (OP_DIMPLE, length - TRUSS_WEB_DIMPLE),
+                (OP_DIMPLE, far_dimple),
                 (OP_END_TRUSS, length),
             ]
         )
