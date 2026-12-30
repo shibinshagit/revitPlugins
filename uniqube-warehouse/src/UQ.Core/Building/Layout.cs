@@ -39,12 +39,74 @@ public static class Layout
             Portal(d, cat, frames[kind], kind, line, y, members, joints);
         }
         if (o.Secondary) Secondary(d, frames["int"], frameY, B, he, span, L, o, members);
+        var braced = BracedBays(n - 1, d.BracedBays);
+        var rods = o.Secondary ? Rods(d, frames["int"], frameY, braced) : [];
 
         return new BuildingModel
         {
             Design = d, Catalogue = cat, Frames = frames, Members = members, Joints = joints,
-            FrameY = frameY, ColumnX = colX, Warnings = warnings,
+            FrameY = frameY, ColumnX = colX, Warnings = warnings, Rods = rods, BracedBays = braced,
         };
+    }
+
+    /// <summary>The braced bays: the second bay from each end and the next ones inwards (the end bay itself when the building is short).</summary>
+    public static List<int> BracedBays(int nBays, int perEnd)
+    {
+        perEnd = Math.Max(1, perEnd);
+        int first = nBays >= 4 ? 1 : 0;
+        var set = new SortedSet<int>();
+        for (int k = 0; k < perEnd; k++)
+        {
+            int a = first + k, b = nBays - 1 - first - k;
+            if (a < nBays) set.Add(a);
+            if (b >= 0) set.Add(b);
+        }
+        return [.. set];
+    }
+
+    /// <summary>X-bracing rods: roof panels of RoofBracePanels purlin spaces on every half-rafter, side-wall tiers from base to eave.</summary>
+    static List<RodInstance> Rods(DesignFile d, FrameSet fs, List<double> frameY, List<int> bays)
+    {
+        var rods = new List<RodInstance>();
+        double th = fs.Theta, span = d.SpanM * 1000.0, he = d.EaveM * 1000.0, B = d.BM * 1000.0;
+        int Dr = fs.Rafter.D, Dc = fs.Column.D;
+        foreach (int bay in bays)
+        {
+            double y0 = frameY[bay], y1 = frameY[bay + 1];
+            int k = 0;
+            for (int s = 0; s < d.NSpans; s++)
+                foreach (bool a in new[] { true, false })
+                {
+                    var lines = fs.PurlinS1;
+                    double x0 = s * span + (a ? 0 : span);
+                    var u = new Vec3(a ? Math.Cos(th) : -Math.Cos(th), 0, Math.Sin(th));
+                    var nrm = new Vec3(a ? -Math.Sin(th) : Math.Sin(th), 0, Math.Cos(th));
+                    var stops = new List<double>();
+                    for (int i = 0; i < lines.Count; i += Math.Max(1, d.RoofBracePanels)) stops.Add(lines[i]);
+                    if (stops[^1] < lines[^1] - 1) stops.Add(lines[^1]);
+                    for (int p = 0; p + 1 < stops.Count; p++)
+                    {
+                        var lo = new Vec3(x0, 0, he) + u * stops[p] + nrm * (Dr / 2.0);
+                        var hi = new Vec3(x0, 0, he) + u * stops[p + 1] + nrm * (Dr / 2.0);
+                        Vec3 At(Vec3 v, double y) => new(v.X, y, v.Z);
+                        rods.Add(new($"XR-B{bay + 1:00}-{++k:00}", "XR", "ROOF", bay, At(lo, y0), At(hi, y1), d.RoofRodDia));
+                        rods.Add(new($"XR-B{bay + 1:00}-{++k:00}", "XR", "ROOF", bay, At(hi, y0), At(lo, y1), d.RoofRodDia));
+                    }
+                }
+            k = 0;
+            int tiers = Math.Max(1, d.WallTiers);
+            for (int w = 0; w < 2; w++)
+            {
+                double x = w == 0 ? -Dc / 2.0 : B + Dc / 2.0;
+                for (int t = 0; t < tiers; t++)
+                {
+                    double z0 = he * t / tiers, z1 = he * (t + 1) / tiers;
+                    rods.Add(new($"XW-B{bay + 1:00}-{++k:00}", "XW", "WALL", bay, new(x, y0, z0), new(x, y1, z1), d.WallRodDia));
+                    rods.Add(new($"XW-B{bay + 1:00}-{++k:00}", "XW", "WALL", bay, new(x, y0, z1), new(x, y1, z0), d.WallRodDia));
+                }
+            }
+        }
+        return rods;
     }
 
     static void Portal(DesignFile d, PlateCatalogue cat, FrameSet fs, string kind, int line, double y,

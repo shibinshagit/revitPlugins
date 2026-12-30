@@ -112,6 +112,21 @@ public static class ShapeBuilder
         Hash($"M|{m.Section.Id}|{m.Section.Pair}|{R(m.Start)}|{R(m.Axis)}|{R(m.Top)}|{R(m.Open)}|{R(m.Length)}|{m.Mark}|{m.Batch}|{m.Provisional}|" +
              (m.Type is null ? "" : string.Join(";", m.Type.Holes.Select(h => $"{R(h.X)}{h.Face}{R(h.Y)}{h.Type}{h.Gauge}"))));
 
+    /// <summary>A bracing rod: a 12-sided prism of the rod diameter between its end points.</summary>
+    public static List<GeometryObject> Rod(RodInstance r, SolidOptions opt)
+    {
+        var a = Units.Xyz(r.A);
+        var axis = Units.Xyz(r.B) - a;
+        var dir = axis.Normalize();
+        var u = Math.Abs(dir.Z) < 0.9 ? dir.CrossProduct(XYZ.BasisZ).Normalize() : dir.CrossProduct(XYZ.BasisX).Normalize();
+        var v = dir.CrossProduct(u);
+        double rad = Ft(r.Dia / 2);
+        var pts = Enumerable.Range(0, 12).Select(k => a + (u * Math.Cos(k * Math.PI / 6) + v * Math.Sin(k * Math.PI / 6)) * rad).ToList();
+        return [Extrude(pts, dir, axis.GetLength(), opt)];
+    }
+
+    public static string Signature(RodInstance r) => Hash($"R|{R(r.A)}|{R(r.B)}|{R(r.Dia)}");
+
     public static string Signature(JointInstance j) =>
         Hash($"J|{j.Mark}|{string.Join("+", j.Plates)}|{R(j.WorkPoint.X)},{R(j.WorkPoint.Y)}|{R(j.Y)}|{j.RightHand}|{j.Bolts}|{string.Join(",", j.Members)}");
 

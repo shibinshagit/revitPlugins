@@ -57,8 +57,17 @@ public sealed class JointInstance
     public double Mass { get; init; }
 }
 
+/// <summary>One X-bracing rod (roof or side wall) between two frame lines, end points on the member faces, mm.</summary>
+public sealed record RodInstance(string UqId, string Mark, string Kind, int Bay, Vec3 A, Vec3 B, double Dia)
+{
+    public double Length => (B - A).Length;
+}
+
 public sealed class BuildingModel
 {
+    public IReadOnlyList<RodInstance> Rods { get; init; } = [];
+    /// <summary>Bays (0 = between frame lines 1 and 2) with X-bracing in the roof and side walls.</summary>
+    public IReadOnlyList<int> BracedBays { get; init; } = [];
     public required DesignFile Design { get; init; }
     public required PlateCatalogue Catalogue { get; init; }
     public required IReadOnlyDictionary<string, FrameSet> Frames { get; init; }

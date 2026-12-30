@@ -11,16 +11,31 @@ public sealed class ProductionLogCommand : CommandBase
 {
     protected override string Title => "Production log";
 
+    public sealed record Summary(string Job, int Records, int Made, int Part, int Open, int Scrapped, IReadOnlyList<string> NotInModel, IReadOnlyList<string> Skipped);
+
     protected override Result Run(UIDocument uidoc, Log log)
     {
-        var doc = uidoc.Document;
-        if (!Session.HasDesign(doc)) throw new Refusal("No design file imported.", "Import the design and build the model first.");
-        var s = Settings.Load();
         var dlg = new FileOpenDialog("Production log (*.csv;*.txt;*.log)|*.csv;*.txt;*.log") { Title = "UQ Builder: production log" };
         if (dlg.Show() != ItemSelectionDialogResult.Confirmed) return Result.Cancelled;
-        string path = ModelPathUtils.ConvertModelPathToUserVisiblePath(dlg.GetSelectedModelPath());
-        log.Line("log file " + path);
+        var a = Apply(uidoc.Document, ModelPathUtils.ConvertModelPathToUserVisiblePath(dlg.GetSelectedModelPath()), log);
+        var td = new TaskDialog("UQ Builder")
+        {
+            MainInstruction = $"Production log read: {a.Made} members made",
+            MainContent = $"{a.Records} records for {a.Job}\n{a.Made} members made (both channels)\n{a.Part} part made (one channel)\n{a.Open} not made yet\n{a.Scrapped} pieces scrapped"
+                + (a.NotInModel.Count > 0 ? "\n\nMade but not in the model:\n" + string.Join("\n", a.NotInModel.Take(30)) : "")
+                + (a.Skipped.Count > 0 ? "\n\nSkipped:\n" + string.Join("\n", a.Skipped.Take(15)) : ""),
+            FooterText = "Filter the Members schedule by UQ_Status to see what is made and missing.",
+            CommonButtons = TaskDialogCommonButtons.Close,
+        };
+        td.Show();
+        return Result.Succeeded;
+    }
 
+    /// <summary>Reads a production log into the model (UQ_Status, UQ_CoilNo); runs in the caller's transaction group.</summary>
+    public static Summary Apply(Document doc, string path, Log log)
+    {
+        if (!Session.HasDesign(doc)) throw new Refusal("No design in this model.", "Run the design and build the model first.");
+        log.Line("log file " + path);
         var (records, skipped) = ProductionLog.Parse(File.ReadAllText(path));
         if (records.Count == 0) throw new Refusal("The file has no LOG records.", "Expected columns: job, batch, mark, hand, qty, coil, time, operator, status.");
         var job = Session.StoredDesign(doc)!.Job;
@@ -51,17 +66,6 @@ public sealed class ProductionLogCommand : CommandBase
         log.Line($"{a.Records} records: {made} made, {part} part made, {open} not made, {a.Scrapped} scrapped, {a.NotInModel.Count} marks not in the model");
         foreach (var x in a.NotInModel) log.Line("  not in model: " + x);
         foreach (var x in a.Skipped) log.Line("  skipped: " + x);
-
-        var td = new TaskDialog("UQ Builder")
-        {
-            MainInstruction = $"Production log read: {made} members made",
-            MainContent = $"{a.Records} records for {job}\n{made} members made (both channels)\n{part} part made (one channel)\n{open} not made yet\n{a.Scrapped} pieces scrapped"
-                + (a.NotInModel.Count > 0 ? "\n\nMade but not in the model:\n" + string.Join("\n", a.NotInModel.Take(30)) : "")
-                + (a.Skipped.Count > 0 ? "\n\nSkipped:\n" + string.Join("\n", a.Skipped.Take(15)) : ""),
-            FooterText = "Filter the Members schedule by UQ_Status to see what is made and missing.",
-            CommonButtons = TaskDialogCommonButtons.Close,
-        };
-        td.Show();
-        return Result.Succeeded;
+        return new Summary(job, a.Records, made, part, open, a.Scrapped, a.NotInModel, a.Skipped);
     }
 }

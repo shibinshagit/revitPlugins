@@ -22,7 +22,7 @@ public sealed class ModelSync(Document doc, BuildingModel b)
 
     /// <summary>UQ ids the core wants in the model (members and joints that have geometry).</summary>
     public HashSet<string> Wanted() =>
-        [.. b.Members.Select(m => m.UqId), .. b.Joints.Where(HasGeometry).Select(j => j.UqId)];
+        [.. b.Members.Select(m => m.UqId), .. b.Joints.Where(HasGeometry).Select(j => j.UqId), .. b.Rods.Select(r => r.UqId)];
 
     static bool HasGeometry(JointInstance j) => j.Kind is "frame" or "base" or "bent";
 
@@ -71,6 +71,29 @@ public sealed class ModelSync(Document doc, BuildingModel b)
             catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or ArgumentException or InvalidOperationException)
             {
                 Problems.Add($"{j.UqId}: {ex.Message}");
+            }
+        }
+
+        foreach (var r in b.Rods)
+        {
+            string sig = ShapeBuilder.Signature(r);
+            if (existing.TryGetValue(r.UqId, out var ds) && Storage.Read(ds, Storage.Element, "Signature") == sig) { Unchanged++; continue; }
+            try
+            {
+                ds = Place(ds, BuiltInCategory.OST_StructuralFraming, r.UqId, ShapeBuilder.Rod(r, steel), out bool created);
+                if (created) Created++; else Updated++;
+                Storage.Set(ds, Storage.Element, new Dictionary<string, string> { ["UqId"] = r.UqId, ["Kind"] = "rod", ["Mark"] = r.Mark, ["Signature"] = sig });
+                ds.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)?.Set(r.UqId);
+                ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set($"M{r.Dia:0} {(r.Kind == "ROOF" ? "roof" : "wall")} bracing rod, bay {r.Bay + 1}");
+                SharedParams.Set(ds, "UQ_Role", r.Kind == "ROOF" ? "ROD_ROOF" : "ROD_WALL");
+                SharedParams.Set(ds, "UQ_Mark", $"{r.Mark}{r.Dia:0}");
+                SharedParams.SetMm(ds, "UQ_CutLength", r.Length);
+                SharedParams.Set(ds, "UQ_Batch", "RODS");
+                if (string.IsNullOrEmpty(SharedParams.Get(ds, "UQ_Status"))) SharedParams.Set(ds, "UQ_Status", "MODELLED");
+            }
+            catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or ArgumentException or InvalidOperationException)
+            {
+                Problems.Add($"{r.UqId}: {ex.Message}");
             }
         }
 

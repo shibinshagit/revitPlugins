@@ -50,6 +50,14 @@ public static class Program
             }
             else pos.Add(args[i]);
         }
+        if (pos.Count == 2 && pos[0] == "fsm-table")
+        {
+            File.WriteAllText(pos[1], UQ.Core.Analysis.BucklingTable.Generate());
+            o.WriteLine("written " + pos[1]);
+            return 0;
+        }
+        if (pos.Count == 2 && pos[0] == "calibrate") return Calibrate.Run(pos[1], o);
+        if (pos.Count >= 1 && pos[0] == "design") return Design(opt, o);
         if (pos.Count < 2) { o.WriteLine(Usage); return pos.Count == 0 ? 0 : 1; }
         string cmd = pos[0];
         var design = DesignFile.Load(pos[1], opt.GetValueOrDefault("job"));
@@ -126,6 +134,24 @@ public static class Program
             }
             default: o.WriteLine(Usage); return 1;
         }
+    }
+
+    static int Design(Dictionary<string, string> opt, TextWriter o)
+    {
+        double N(string k, double d) => opt.TryGetValue(k, out var v) ? double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) : d;
+        var inp = new UQ.Core.Analysis.DesignInput
+        {
+            Job = opt.GetValueOrDefault("job") ?? "QW1", NSpans = (int)N("spans", 1), Span = N("span", 12), Length = N("length", 60),
+            Bay = N("bay", 3), Eave = N("eave", 6), V = N("wind", 45), Exposure = opt.GetValueOrDefault("exposure") ?? "C",
+            Knee = N("knee", 0), BracedBays = (int)N("braced", 0),
+        };
+        var r = Engine.Run(inp, s => o.WriteLine("  " + s));
+        o.WriteLine($"{inp.Job}: {(r.Passes ? "PASS" : "FAIL")}  {r.SteelKg:0} kg  {r.KgPerM2:0.0} kg/m²  knee {r.Geo.K} m");
+        foreach (var (k, s) in r.Sel.OrderBy(kv => kv.Key)) o.WriteLine($"  {k,-12} {s.Id}");
+        foreach (var row in r.Rows.OrderByDescending(x => x.U).Take(int.Parse(opt.GetValueOrDefault("rows") ?? "12")))
+            o.WriteLine($"  {row.U,6:0.000}  {row.Group} / {row.Name} {row.Section}  [{row.Combo}] {row.Check}");
+        if (opt.TryGetValue("out", out var path)) { File.WriteAllBytes(path, r.Json); o.WriteLine("written " + path); }
+        return r.Passes ? 0 : 2;
     }
 
     static void Need(List<string> pos, int n)

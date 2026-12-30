@@ -27,6 +27,7 @@ public static class ModelChecks
         var existing = ModelSync.Existing(doc);
         var sigs = b.Members.ToDictionary(m => m.UqId, ShapeBuilder.Signature);
         foreach (var j in b.Joints.Where(j => j.Kind is "frame" or "base" or "bent")) sigs[j.UqId] = ShapeBuilder.Signature(j);
+        foreach (var r in b.Rods) sigs[r.UqId] = ShapeBuilder.Signature(r);
         int missing = 0, differ = 0;
         foreach (var (id, sig) in sigs)
         {

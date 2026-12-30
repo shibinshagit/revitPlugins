@@ -107,6 +107,14 @@ public static class Release
             Text(Path.Combine(labels, "bundle_labels.csv"), sb.ToString());
 
             Text(Path.Combine(reactions, "base_reactions.csv"), Reactions(b));
+
+            // site and UNIQUBE OS: bill of materials, erection order (braced bays first) and the project-tracking hand-off
+            Text(Path.Combine(lists, "bom.csv"), Site.BomCsv(b));
+            Text(Path.Combine(lists, "erection_order.csv"), Site.ErectionCsv(b));
+            string os = Sub("os");
+            string osPath = Path.Combine(os, $"{job}_R{rev:00}_uniqube_os.json");
+            File.WriteAllBytes(osPath, Site.OsExport(b, $"{job}_R{rev:00}", now));
+            files.Add(osPath);
             if (o.Extra is not null) files.AddRange(o.Extra(folder));
 
             // release.json, with the hash of every file in the folder
