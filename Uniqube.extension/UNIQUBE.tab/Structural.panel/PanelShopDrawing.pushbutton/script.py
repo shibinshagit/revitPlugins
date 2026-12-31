@@ -20,6 +20,7 @@ from pyrevit import HOST_APP, revit, forms, script
 
 import uniqube_cnc_export as cnc
 import uniqube_panel_drawing as panel_drawing
+from uniqube_text import as_unicode
 
 doc = revit.doc
 logger = script.get_logger()
@@ -44,8 +45,8 @@ def _current_drafter():
         os.environ.get("USERNAME"),
         os.environ.get("USER"),
     ):
-        if candidate and str(candidate).strip():
-            return str(candidate).strip()
+        if candidate and as_unicode(candidate).strip():
+            return as_unicode(candidate).strip()
     return ""
 
 
@@ -142,6 +143,8 @@ def main():
         )
         for w in plan["warnings"]:
             lines.append("  [WARNING] " + w)
+        for ow in res.get("warnings") or []:
+            lines.append("  [WARNING] " + ow)
         for rw in res.get("revit_warnings") or []:
             lines.append("  [REVIT WARNING] " + rw)
 

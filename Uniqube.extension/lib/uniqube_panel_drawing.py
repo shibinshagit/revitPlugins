@@ -20,6 +20,7 @@ import math
 import re
 
 import uniqube_cnc_preview as preview
+from uniqube_text import as_unicode
 
 FT_TO_MM = 304.8
 MM_TO_FT = 1.0 / 304.8
@@ -38,6 +39,14 @@ STUD_DIM_MODE = "positions"
 # Open point 2 (awaiting Dinesh): drop the panel prefix (e.g. "BD1-") from
 # member tags so tags display "E1", "E2", "S1".."S6", "TBOT1", "TTOP1".
 STRIP_PANEL_PREFIX = True
+
+# Stud position dimension style (only used when STUD_DIM_MODE = "positions").
+#   "cumulative" -> one separate dimension per stud, each from the panel start
+#                   point to that stud's web, so every printed value is the
+#                   cumulative distance from the start (default).
+#   "chain"      -> one continuous dimension string; each segment is the gap
+#                   between neighbouring references, not the distance from start.
+STUD_DIM_STYLE = "cumulative"
 
 # Open point 3 (awaiting Dinesh): which title-block / sheet parameter receives
 # the panel name (e.g. "BD-1").
@@ -140,7 +149,7 @@ def format_drawn_by(raw_value, max_chars=None, mode=None):
 
 
 def _compact_token(text):
-    return re.sub(r"[^A-Za-z0-9]+", "", str(text or "")).upper()
+    return re.sub(r"[^A-Za-z0-9]+", "", as_unicode(text or u"")).upper()
 
 
 def format_member_tag(label, panel_name="", strip_prefix=None):
@@ -334,19 +343,105 @@ def _is_horizontal_blocking(member):
 
 
 def _member_weight_kg(member):
-    """Return (weight_kg, estimated_flag, warning_or_None)."""
+    """Return (weight_kg, estimated_flag, known_flag, warning_or_None).
+
+    known_flag is False when neither Revit data nor the section name gives a
+    weight; such members are shown as "n/a" on the sheet, never "0.00".
+    """
     if member.get("weight_kg") is not None:
-        return round(float(member["weight_kg"]), 3), False, None
+        return round(float(member["weight_kg"]), 3), False, True, None
     if member.get("weight_per_m_kg") is not None:
         w = float(member["weight_per_m_kg"]) * (member["length"] / 1000.0)
-        return round(w, 3), False, None
+        return round(w, 3), False, True, None
     kg_m, ok = estimate_weight_per_m_kg(member.get("section"), member.get("role"))
     if ok:
         w = kg_m * (member["length"] / 1000.0)
-        return round(w, 3), True, None
-    return 0.0, True, u"{}: weight unknown for section '{}'".format(
+        return round(w, 3), True, True, None
+    return 0.0, False, False, u"{}: weight unknown for section '{}'".format(
         member["label"], member.get("section") or ""
     )
+
+
+def format_weight_cell(weight_kg, estimated, known):
+    """Schedule weight cell text: '12.34', '12.34 kg (est.)' or 'n/a'."""
+    if not known:
+        return u"n/a"
+    if estimated:
+        return u"{:.2f} kg (est.)".format(weight_kg)
+    return u"{:.2f}".format(weight_kg)
+
+
+def format_total_weight(total_kg, any_estimated, any_unknown, known_count):
+    """Total weight text; says when it includes estimates or unknown members."""
+    if known_count <= 0:
+        return u"n/a"
+    text = u"{:.2f} kg".format(total_kg)
+    notes = []
+    if any_estimated:
+        notes.append(u"incl. est.")
+    if any_unknown:
+        notes.append(u"excl. n/a members")
+    if notes:
+        text += u" (" + u"; ".join(notes) + u")"
+    return text
+
+
+def plan_stud_dimension_runs(stud_dims, start_x, style):
+    """Dimension runs for stud positions.
+
+    cumulative: one run per stud, [start, stud web] -> value = distance from start.
+    chain:      one run holding every reference in order -> segments between
+                neighbouring references.
+    """
+    xs = []
+    for sd in stud_dims:
+        wx = sd["to_x"]
+        if abs(wx - start_x) < 0.5:
+            continue
+        xs.append(wx)
+    xs = sorted(set_unique(xs))
+    if not xs:
+        return []
+    if style == "chain":
+        refs = [round(start_x, 2)] + [round(x, 2) for x in xs]
+        return [{
+            "style": "chain",
+            "refs": refs,
+            "values_mm": [round(refs[i + 1] - refs[i], 2) for i in range(len(refs) - 1)],
+        }]
+    runs = []
+    for x in xs:
+        runs.append({
+            "style": "cumulative",
+            "refs": [round(start_x, 2), round(x, 2)],
+            "values_mm": [round(x - start_x, 2)],
+        })
+    return runs
+
+
+def set_unique(values):
+    out = []
+    for v in values:
+        if not any(abs(v - o) < 0.5 for o in out):
+            out.append(v)
+    return out
+
+
+def plan_blocking_span_dims(blocking_dims):
+    """Horizontal span dimension for each blocking member (x0 -> x1)."""
+    spans = []
+    for bd in blocking_dims:
+        if abs(bd["x1"] - bd["x0"]) < 0.5:
+            continue
+        spans.append({
+            "member_id": bd["member_id"],
+            "tag": bd["tag"],
+            "x0": bd["x0"],
+            "x1": bd["x1"],
+            "y_mm": bd["y_mm"],
+            "value_mm": round(bd["x1"] - bd["x0"], 2),
+        })
+    return spans
 
 
 def plan_panel_drawing(
@@ -357,6 +452,7 @@ def plan_panel_drawing(
     project_number="",
     sheet_number=None,
     stud_dim_mode=None,
+    stud_dim_style=None,
     strip_panel_prefix=None,
     panel_name_field=None,
     min_stud_spacing_mm=None,
@@ -380,6 +476,9 @@ def plan_panel_drawing(
     if dim_mode not in ("positions", "lengths"):
         raise ValueError("Unsupported STUD_DIM_MODE: {}".format(dim_mode))
 
+    dim_style = (STUD_DIM_STYLE if stud_dim_style is None else stud_dim_style).strip().lower()
+    if dim_style not in ("cumulative", "chain"):
+        raise ValueError("Unsupported STUD_DIM_STYLE: {}".format(dim_style))
     do_strip = STRIP_PANEL_PREFIX if strip_panel_prefix is None else bool(strip_panel_prefix)
     name_field = PANEL_NAME_FIELD if panel_name_field is None else panel_name_field
     min_spacing = (
@@ -475,6 +574,11 @@ def plan_panel_drawing(
             "length_mm": round(m["length"], 2),
         })
 
+    stud_dimension_runs = []
+    if dim_mode == "positions":
+        stud_dimension_runs = plan_stud_dimension_runs(stud_dims, min_x, dim_style)
+    blocking_span_dims = plan_blocking_span_dims(blocking_dims)
+
     # 4. Member tags (label only when STRIP_PANEL_PREFIX is True)
     tags = []
     for m in norm:
@@ -498,11 +602,17 @@ def plan_panel_drawing(
     total_length_mm = 0.0
     total_weight_kg = 0.0
     any_estimated = False
+    any_unknown = False
+    known_count = 0
     for m in norm:
         tag = format_member_tag(m["label"], clean_panel, strip_prefix=do_strip)
-        wt_kg, estimated, wt_warn = _member_weight_kg(m)
+        wt_kg, estimated, known, wt_warn = _member_weight_kg(m)
         if estimated:
             any_estimated = True
+        if known:
+            known_count += 1
+        else:
+            any_unknown = True
         if wt_warn:
             warnings.append(wt_warn)
         length_r = round(m["length"], 2)
@@ -517,6 +627,8 @@ def plan_panel_drawing(
             "length_mm": length_r,
             "weight_kg": round(wt_kg, 2),
             "weight_estimated": estimated,
+            "weight_known": known,
+            "weight_text": format_weight_cell(round(wt_kg, 2), estimated, known),
         })
 
     schedule = {
@@ -526,6 +638,10 @@ def plan_panel_drawing(
         "total_length_mm": round(total_length_mm, 2),
         "total_weight_kg": round(total_weight_kg, 2),
         "any_weight_estimated": any_estimated,
+        "any_weight_unknown": any_unknown,
+        "total_weight_text": format_total_weight(
+            round(total_weight_kg, 2), any_estimated, any_unknown, known_count
+        ),
     }
 
     # 6. Minimum stud-spacing check (reusing uniqube_cnc_preview logic)
@@ -573,11 +689,14 @@ def plan_panel_drawing(
         "overall_dims": overall_dims,
         "stud_dims": stud_dims,
         "blocking_dims": blocking_dims,
+        "stud_dimension_runs": stud_dimension_runs,
+        "blocking_span_dims": blocking_span_dims,
         "tags": tags,
         "schedule": schedule,
         "warnings": warnings,
         "settings": {
             "stud_dim_mode": dim_mode,
+            "stud_dim_style": dim_style,
             "strip_panel_prefix": do_strip,
             "panel_name_field": name_field,
             "min_stud_spacing_mm": min_spacing,
@@ -670,26 +789,82 @@ def find_title_block_type(doc, family_name=None, hints=None):
     return None
 
 
-def _extract_revit_member_weight_kg(doc, element, length_mm):
-    """Read member weight (kg) from Revit parameters if present, else None."""
+WEIGHT_PARAM_NAME = "Weight"
+
+
+def kg_per_m_from_param(param, is_double=None, data_type=None, is_valid_unit=None,
+                        convert_from_internal=None, units=None):
+    """Weight per metre (kg/m) from a Revit 'Weight' parameter, else 0.0.
+
+    Same unit conversion as Master Panel List (_kg_per_m): the value is only
+    used when its data type is a weight-per-length (kgf/m) or mass-per-length
+    (kg/m) spec, and it is converted from Revit internal units. The optional
+    callables let this run without Revit in tests.
+    """
+    if param is None or not getattr(param, "HasValue", False):
+        return 0.0
+    if is_double is None:
+        from Autodesk.Revit.DB import StorageType
+
+        is_double = lambda p: p.StorageType == StorageType.Double
+    if not is_double(param):
+        return 0.0
+    value = param.AsDouble()
+    if value <= 0:
+        return 0.0
+    if (data_type is None or is_valid_unit is None
+            or convert_from_internal is None or units is None):
+        from Autodesk.Revit.DB import UnitTypeId, UnitUtils
+
+        data_type = lambda p: p.Definition.GetDataType()
+        is_valid_unit = UnitUtils.IsValidUnit
+        convert_from_internal = UnitUtils.ConvertFromInternalUnits
+        units = (UnitTypeId.KilogramsForcePerMeter, UnitTypeId.KilogramsPerMeter)
     try:
-        for name in ("BIMSF_Weight", "Weight", "Structural Weight", "Mass"):
-            p = element.LookupParameter(name)
-            if p and p.HasValue and p.StorageType.ToString() == "Double":
-                val = p.AsDouble()
-                if val > 0.0:
-                    return val
+        spec = data_type(param)
+    except Exception:
+        return 0.0
+    for unit in units:
+        try:
+            if is_valid_unit(spec, unit):
+                return convert_from_internal(value, unit)
+        except Exception:
+            pass
+    return 0.0
+
+
+def weight_kg_from_weight_params(instance_param, type_param, length_mm, **conv):
+    """Member weight (kg) = weight per metre x length (m).
+
+    Instance 'Weight' first, then the type's 'Weight' (as Master Panel List).
+    Returns (weight_kg, source) with source 'instance' / 'type', or (None, None).
+    """
+    per_m = kg_per_m_from_param(instance_param, **conv)
+    source = "instance"
+    if per_m <= 0:
+        per_m = kg_per_m_from_param(type_param, **conv)
+        source = "type"
+    if per_m <= 0:
+        return None, None
+    return per_m * (float(length_mm) / 1000.0), source
+
+
+def _extract_revit_member_weight_kg(doc, element, length_mm):
+    """Member weight (kg) from Revit 'Weight' (instance, then type), else None.
+
+    'Weight' is per metre, so it is converted to kg/m and multiplied by the
+    member length. The ambiguous type parameter 'W' is not used.
+    """
+    try:
+        inst = element.LookupParameter(WEIGHT_PARAM_NAME)
+        typ = None
         et = doc.GetElement(element.GetTypeId())
         if et is not None:
-            for name in ("W", "Weight per Unit Length", "Linear Weight", "Unit Weight"):
-                p = et.LookupParameter(name)
-                if p and p.HasValue and p.StorageType.ToString() == "Double":
-                    val = p.AsDouble()
-                    if val > 0.0:
-                        return val * (length_mm / 1000.0)
+            typ = et.LookupParameter(WEIGHT_PARAM_NAME)
+        weight, _source = weight_kg_from_weight_params(inst, typ, length_mm)
+        return weight
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _unique_view_name(doc, base_name):
@@ -759,17 +934,40 @@ def _default_text_note_type_id(doc):
     return types[0].Id
 
 
-def _set_param_if_writable(element, param_name, value):
+def _warn(warnings, text):
+    if warnings is not None and text not in warnings:
+        warnings.append(text)
+
+
+def _set_param_if_writable(element, param_name, value, warnings=None):
+    """Write a text parameter when it exists. A missing parameter is not a
+    failure (parameters are only filled where they exist); an existing
+    parameter that is read-only, not text, or rejects the value is reported
+    in warnings."""
     if element is None or not param_name or value is None:
         return False
     try:
         p = element.LookupParameter(param_name)
-        if p and not p.IsReadOnly and p.StorageType.ToString() == "String":
-            p.Set(u"{}".format(value))
-            return True
-    except Exception:
-        pass
-    return False
+    except Exception as ex:
+        _warn(warnings, u"Could not read parameter '{}': {}".format(
+            param_name, as_unicode(ex)))
+        return False
+    if p is None:
+        return False
+    try:
+        if p.IsReadOnly:
+            _warn(warnings, u"Parameter '{}' is read-only; not written".format(param_name))
+            return False
+        if p.StorageType.ToString() != "String":
+            _warn(warnings, u"Parameter '{}' is not a text parameter; not written".format(
+                param_name))
+            return False
+        p.Set(u"{}".format(value))
+        return True
+    except Exception as ex:
+        _warn(warnings, u"Could not write parameter '{}': {}".format(
+            param_name, as_unicode(ex)))
+        return False
 
 
 def _create_elevation_view(doc, plan, origin, ux, uy, z0_mm, max_depth_mm):
@@ -819,7 +1017,8 @@ def _create_elevation_view(doc, plan, origin, ux, uy, z0_mm, max_depth_mm):
     return view
 
 
-def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1):
+def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1, warnings=None,
+                        label=u"dimension"):
     """Create detail-line reference curves and a linear dimension between them.
 
     Using detail lines placed at the exact planned coordinates (e.g. stud web
@@ -837,15 +1036,26 @@ def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1):
         refs.Append(dc.GeometryCurve.Reference)
 
     if refs.Size < 2:
+        _warn(warnings, u"{} not created: fewer than two usable references".format(label))
         return None
     if dim_p0.DistanceTo(dim_p1) < 1e-4:
+        _warn(warnings, u"{} not created: zero-length dimension line".format(label))
         return None
-    return doc.Create.NewDimension(view, Line.CreateBound(dim_p0, dim_p1), refs)
+    try:
+        dim = doc.Create.NewDimension(view, Line.CreateBound(dim_p0, dim_p1), refs)
+    except Exception as ex:
+        _warn(warnings, u"{} not created: {}".format(label, as_unicode(ex)))
+        return None
+    if dim is None:
+        _warn(warnings, u"{} not created: Revit returned no dimension".format(label))
+    return dim
 
 
 def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
+    """Draw dimensions and tags. Returns a list of warning strings."""
     from Autodesk.Revit.DB import TextNote, TextNoteOptions
 
+    warnings = []
     ext = plan["extents"]
     min_x, min_y = ext["min_x"], ext["min_y"]
     max_x, max_y = ext["max_x"], ext["max_y"]
@@ -853,78 +1063,86 @@ def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
     def pt(lx, ly):
         return _local_to_world_xyz(origin, ux, uy, z0_mm, lx, ly, 0.0)
 
+    def vrefs(xs, y_a, y_b):
+        return [(pt(x, y_a), pt(x, y_b)) for x in xs]
+
+    def hrefs(ys, x_a, x_b):
+        return [(pt(x_a, y), pt(x_b, y)) for y in ys]
+
     # 1. Overall length dimension (below bottom track)
     _add_detail_line_dim(
-        doc,
-        view,
-        [(pt(min_x, min_y - 40.0), pt(min_x, min_y - 220.0)),
-         (pt(max_x, min_y - 40.0), pt(max_x, min_y - 220.0))],
-        pt(min_x, min_y - 180.0),
-        pt(max_x, min_y - 180.0),
+        doc, view,
+        vrefs([min_x, max_x], min_y - 40.0, min_y - 220.0),
+        pt(min_x, min_y - 180.0), pt(max_x, min_y - 180.0),
+        warnings, u"Overall length dimension",
     )
 
     # 2. Overall height dimension (left of left end stud)
     _add_detail_line_dim(
-        doc,
-        view,
-        [(pt(min_x - 40.0, min_y), pt(min_x - 220.0, min_y)),
-         (pt(min_x - 40.0, max_y), pt(min_x - 220.0, max_y))],
-        pt(min_x - 180.0, min_y),
-        pt(min_x - 180.0, max_y),
+        doc, view,
+        hrefs([min_y, max_y], min_x - 40.0, min_x - 220.0),
+        pt(min_x - 180.0, min_y), pt(min_x - 180.0, max_y),
+        warnings, u"Overall height dimension",
     )
 
-    # 3. Stud dimensions — referenced to stud webs only
+    # 3. Stud dimensions - referenced to stud webs only
     stud_dims = plan["stud_dims"]
     if plan["settings"]["stud_dim_mode"] == "positions":
-        # Cumulative / chain dimension along the top from panel start to each stud web
-        seen_x = []
-        ref_segs = []
-        # Always include start point (min_x)
-        seen_x.append(min_x)
-        ref_segs.append((pt(min_x, max_y + 40.0), pt(min_x, max_y + 220.0)))
-        for sd in stud_dims:
-            wx = sd["to_x"]
-            if any(abs(wx - sx) < 0.5 for sx in seen_x):
-                continue
-            seen_x.append(wx)
-            ref_segs.append((pt(wx, max_y + 40.0), pt(wx, max_y + 220.0)))
-        if len(ref_segs) >= 2:
-            _add_detail_line_dim(
-                doc,
-                view,
-                ref_segs,
-                pt(min_x, max_y + 180.0),
-                pt(max_x, max_y + 180.0),
-            )
+        runs = plan.get("stud_dimension_runs") or []
+        if plan["settings"].get("stud_dim_style", "cumulative") == "chain":
+            for run in runs:
+                _add_detail_line_dim(
+                    doc, view,
+                    vrefs(run["refs"], max_y + 40.0, max_y + 220.0),
+                    pt(min_x, max_y + 180.0), pt(max_x, max_y + 180.0),
+                    warnings, u"Stud chain dimension",
+                )
+        else:
+            # One separate dimension per stud, each starting at the panel
+            # start, stacked upward so every value reads from the start.
+            for idx, run in enumerate(runs):
+                base = max_y + 180.0 + idx * 120.0
+                _add_detail_line_dim(
+                    doc, view,
+                    vrefs(run["refs"], base - 140.0, base + 40.0),
+                    pt(run["refs"][0], base), pt(run["refs"][-1], base),
+                    warnings, u"Stud dimension from start to {} mm".format(
+                        run["refs"][-1]),
+                )
     else:
         # Individual stud length dimensions
         for sd in stud_dims:
             wx = sd["x"]
             _add_detail_line_dim(
-                doc,
-                view,
+                doc, view,
                 [(pt(wx - 20.0, sd["y0"]), pt(wx + 20.0, sd["y0"])),
                  (pt(wx - 20.0, sd["y1"]), pt(wx + 20.0, sd["y1"]))],
-                pt(wx + 35.0, sd["y0"]),
-                pt(wx + 35.0, sd["y1"]),
+                pt(wx + 35.0, sd["y0"]), pt(wx + 35.0, sd["y1"]),
+                warnings, u"Stud length dimension {}".format(sd["tag"]),
             )
 
-    # 4. Horizontal blocking dimensions (height from panel bottom on right side)
+    # 4a. Horizontal blocking heights (from panel bottom, right side)
     blocking_ys = []
     for bd in plan["blocking_dims"]:
         if not any(abs(bd["y_mm"] - y) < 1.0 for y in blocking_ys):
             blocking_ys.append(bd["y_mm"])
     if blocking_ys:
-        ref_segs = [(pt(max_x + 40.0, min_y), pt(max_x + 220.0, min_y))]
-        for by in sorted(blocking_ys):
-            ref_segs.append((pt(max_x + 40.0, by), pt(max_x + 220.0, by)))
-        ref_segs.append((pt(max_x + 40.0, max_y), pt(max_x + 220.0, max_y)))
+        ys = [min_y] + sorted(blocking_ys) + [max_y]
         _add_detail_line_dim(
-            doc,
-            view,
-            ref_segs,
-            pt(max_x + 180.0, min_y),
-            pt(max_x + 180.0, max_y),
+            doc, view,
+            hrefs(ys, max_x + 40.0, max_x + 220.0),
+            pt(max_x + 180.0, min_y), pt(max_x + 180.0, max_y),
+            warnings, u"Blocking height dimension",
+        )
+
+    # 4b. Horizontal blocking spans (x0 -> x1 of each blocking member)
+    for span in plan.get("blocking_span_dims") or []:
+        y = span["y_mm"]
+        _add_detail_line_dim(
+            doc, view,
+            vrefs([span["x0"], span["x1"]], y + 30.0, y + 150.0),
+            pt(span["x0"], y + 110.0), pt(span["x1"], y + 110.0),
+            warnings, u"Blocking span dimension {}".format(span["tag"]),
         )
 
     # 5. Label-only member tags (TextNote fallback guarantees exact short labels)
@@ -940,6 +1158,7 @@ def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
             tag["tag"],
             opts,
         )
+    return warnings
 
 
 def _create_schedule_drafting_view(doc, plan):
@@ -973,7 +1192,7 @@ def _create_schedule_drafting_view(doc, plan):
     opts = TextNoteOptions(note_type_id)
 
     # Column widths and row height on sheet (mm, converted to ft at 1:1 scale)
-    col_x = [0.0, 28.0, 60.0, 92.0]  # Label | Length (mm) | Weight (kg)
+    col_x = [0.0, 28.0, 60.0, 118.0]  # Label | Length (mm) | Weight (kg)
     row_h = 6.0
 
     rows = plan["schedule"]["rows"]
@@ -1008,7 +1227,10 @@ def _create_schedule_drafting_view(doc, plan):
         vals = [
             row["tag"],
             u"{:.2f}".format(row["length_mm"]),
-            u"{:.2f}".format(row["weight_kg"]),
+            row.get("weight_text") or format_weight_cell(
+                row["weight_kg"], row.get("weight_estimated"),
+                row.get("weight_known", True)
+            ),
         ]
         for c_idx, val in enumerate(vals):
             TextNote.Create(doc, sched_view.Id, spt(col_x[c_idx] + 1.5, y), val, opts)
@@ -1018,7 +1240,7 @@ def _create_schedule_drafting_view(doc, plan):
     total_vals = [
         u"TOTAL",
         u"{:.2f}".format(plan["schedule"]["total_length_mm"]),
-        u"{:.2f}".format(plan["schedule"]["total_weight_kg"]),
+        plan["schedule"].get("total_weight_text") or u"n/a",
     ]
     for c_idx, val in enumerate(total_vals):
         TextNote.Create(doc, sched_view.Id, spt(col_x[c_idx] + 1.5, total_y), val, opts)
@@ -1046,6 +1268,73 @@ def _sheet_placement_points(sheet):
     sched_pt = XYZ(min_u + draw_w * 0.16, max_v - h * 0.22, 0.0)
     elev_pt = XYZ(min_u + draw_w * 0.56, min_v + h * 0.45, 0.0)
     return sched_pt, elev_pt
+
+
+def status_is_committed(status, committed=None):
+    """True when a Transaction / TransactionGroup status means committed.
+
+    committed is TransactionStatus.Committed in Revit; tests pass a fake.
+    """
+    if status is None:
+        return False
+    if committed is not None and status == committed:
+        return True
+    text = as_unicode(status)
+    return text == u"Committed" or text.endswith(u".Committed")
+
+
+def require_committed(status, what, committed=None):
+    if not status_is_committed(status, committed):
+        raise RuntimeError(u"{} did not commit (status: {})".format(
+            what, as_unicode(status)))
+    return status
+
+
+def _transaction_open(tx):
+    try:
+        return bool(tx.HasStarted()) and not bool(tx.HasEnded())
+    except Exception:
+        try:
+            return bool(tx.HasStarted())
+        except Exception:
+            return False
+
+
+def warning_key(warning):
+    """Identity of a Revit warning: failure definition id + element ids."""
+    try:
+        fid = warning.GetFailureDefinitionId()
+        fid_text = as_unicode(getattr(fid, "Guid", fid))
+    except Exception:
+        fid_text = u""
+    ids = []
+    for getter in ("GetFailingElements", "GetAdditionalElements"):
+        try:
+            for eid in getattr(warning, getter)():
+                ids.append(elem_id_int(eid))
+        except Exception:
+            pass
+    try:
+        desc = as_unicode(warning.GetDescriptionText())
+    except Exception:
+        desc = u""
+    return (fid_text, tuple(sorted(ids)), desc if not fid_text else u"")
+
+
+def new_warning_messages(before, after):
+    """Descriptions of warnings in after whose identity is not in before."""
+    seen = set(warning_key(w) for w in before)
+    out = []
+    for w in after:
+        key = warning_key(w)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            out.append(as_unicode(w.GetDescriptionText()))
+        except Exception:
+            pass
+    return out
 
 
 def create_panel_shop_drawing(
@@ -1119,31 +1408,42 @@ def create_panel_shop_drawing(
         min_stud_spacing_mm=min_stud_spacing_mm,
     )
 
-    warnings_before = len(list(doc.GetWarnings()))
+    warnings_before = list(doc.GetWarnings())
+    op_warnings = []
 
+    from Autodesk.Revit.DB import TransactionStatus
+
+    committed_status = TransactionStatus.Committed
     tg = TransactionGroup(
         doc, u"UNIQUBE: Panel Shop Drawing - {}".format(plan["panel_name"])
     )
     tg.Start()
+    group_done = False
     try:
         # Transaction 1: elevation view + dimensions + tags + drafting schedule
         t1 = Transaction(doc, u"Create panel elevation and schedule")
         t1.Start()
+        t1_done = False
         try:
             elev_view = _create_elevation_view(
                 doc, plan, origin, ux, uy, z0_mm, max_depth_mm
             )
-            _annotate_elevation_view(doc, elev_view, plan, origin, ux, uy, z0_mm)
+            op_warnings.extend(
+                _annotate_elevation_view(doc, elev_view, plan, origin, ux, uy, z0_mm) or []
+            )
             sched_view = _create_schedule_drafting_view(doc, plan)
-            t1.Commit()
-        except Exception:
-            if t1.HasStarted():
+            require_committed(
+                t1.Commit(), u"Create panel elevation and schedule", committed_status
+            )
+            t1_done = True
+        finally:
+            if not t1_done and _transaction_open(t1):
                 t1.RollBack()
-            raise
 
         # Transaction 2: sheet + title block parameters + viewports
         t2 = Transaction(doc, u"Create panel shop drawing sheet")
         t2.Start()
+        t2_done = False
         try:
             sheet = ViewSheet.Create(doc, tb_symbol.Id)
             sheet.SheetNumber = _unique_sheet_number(doc, plan["sheet_number"])
@@ -1152,17 +1452,21 @@ def create_panel_shop_drawing(
             # Apply formatted Drawn By via BuiltInParameter (prevents overflow)
             try:
                 p_drawn = sheet.get_Parameter(BuiltInParameter.SHEET_DRAWN_BY)
-                if p_drawn and not p_drawn.IsReadOnly:
-                    p_drawn.Set(plan["drawn_by"])
-            except Exception:
-                pass
+                if p_drawn is not None:
+                    if p_drawn.IsReadOnly:
+                        _warn(op_warnings, u"'Drawn By' is read-only; not written")
+                    else:
+                        p_drawn.Set(plan["drawn_by"])
+            except Exception as ex:
+                _warn(op_warnings, u"Could not write 'Drawn By': {}".format(
+                    as_unicode(ex)))
 
             # Populate sheet parameters only where they exist and are writable
             for param_name, val in plan["title_block_params"].items():
                 if param_name == "Sheet Name":
                     sheet.Name = u"{}".format(val)
                 else:
-                    _set_param_if_writable(sheet, param_name, val)
+                    _set_param_if_writable(sheet, param_name, val, op_warnings)
 
             # Also apply to placed TitleBlock instance if it exposes those params
             tb_instances = (
@@ -1174,33 +1478,31 @@ def create_panel_shop_drawing(
             for tb_inst in tb_instances:
                 for param_name, val in plan["title_block_params"].items():
                     if param_name != "Sheet Name":
-                        _set_param_if_writable(tb_inst, param_name, val)
+                        _set_param_if_writable(tb_inst, param_name, val, op_warnings)
 
             doc.Regenerate()
 
             sched_pt, elev_pt = _sheet_placement_points(sheet)
             Viewport.Create(doc, sheet.Id, sched_view.Id, sched_pt)
             Viewport.Create(doc, sheet.Id, elev_view.Id, elev_pt)
-            t2.Commit()
-        except Exception:
-            if t2.HasStarted():
+            require_committed(
+                t2.Commit(), u"Create panel shop drawing sheet", committed_status
+            )
+            t2_done = True
+        finally:
+            if not t2_done and _transaction_open(t2):
                 t2.RollBack()
-            raise
 
-        # Collect any new Revit warnings before assimilating the group
-        all_warnings = list(doc.GetWarnings())
-        revit_warnings = []
-        for w in all_warnings[warnings_before:]:
-            try:
-                revit_warnings.append(w.GetDescriptionText())
-            except Exception:
-                pass
+        # New Revit warnings, matched by identity rather than list position
+        revit_warnings = new_warning_messages(warnings_before, list(doc.GetWarnings()))
 
-        tg.Assimilate()
-    except Exception:
-        if tg.HasStarted():
+        require_committed(
+            tg.Assimilate(), u"Panel shop drawing transaction group", committed_status
+        )
+        group_done = True
+    finally:
+        if not group_done and _transaction_open(tg):
             tg.RollBack()
-        raise
 
     return {
         "sheet_id": elem_id_int(sheet.Id),
@@ -1212,4 +1514,5 @@ def create_panel_shop_drawing(
         "schedule_view_name": sched_view.Name,
         "plan": plan,
         "revit_warnings": revit_warnings,
+        "warnings": op_warnings,
     }

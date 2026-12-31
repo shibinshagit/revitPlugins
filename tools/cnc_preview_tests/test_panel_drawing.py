@@ -235,10 +235,170 @@ def test_drawn_by_and_compat():
     check("elem_id_int handles None", pd.elem_id_int(None) == -1)
 
 
+
+def test_qa1_fixes():
+    print("QA1 fixes")
+    members = _bd1_members()
+
+    # Weight conversion: per metre x length, instance then type, no W.
+    class FakeParam(object):
+        def __init__(self, value, spec, has=True, double=True):
+            self._value = value
+            self.spec = spec
+            self.HasValue = has
+            self._double = double
+
+        def AsDouble(self):
+            return self._value
+
+    conv = dict(
+        is_double=lambda p: p._double,
+        data_type=lambda p: p.spec,
+        is_valid_unit=lambda spec, unit: spec == unit,
+        convert_from_internal=lambda value, unit: value * 10.0,
+        units=("kgf/m", "kg/m"),
+    )
+    inst = FakeParam(0.2, "kg/m")
+    typ = FakeParam(0.3, "kgf/m")
+    w, src = pd.weight_kg_from_weight_params(inst, typ, 2000.0, **conv)
+    check("instance Weight converted from internal units and x length",
+          src == "instance" and abs(w - 4.0) < 1e-9, (w, src))
+    w, src = pd.weight_kg_from_weight_params(None, typ, 2000.0, **conv)
+    check("type-level Weight used when instance Weight is missing",
+          src == "type" and abs(w - 6.0) < 1e-9, (w, src))
+    bad = FakeParam(5.0, "length")
+    w, src = pd.weight_kg_from_weight_params(bad, None, 2000.0, **conv)
+    check("a Weight value that is not per metre is ignored", w is None and src is None, (w, src))
+    import inspect
+    src_text = inspect.getsource(pd._extract_revit_member_weight_kg)
+    check("ambiguous type parameter W is not looked up",
+          'LookupParameter("W")' not in src_text and "LookupParameter('W')" not in src_text,
+          src_text)
+
+    # est. / n/a labels
+    plan = pd.plan_panel_drawing("BD-1", members)
+    texts = [r["weight_text"] for r in plan["schedule"]["rows"]]
+    check("estimated weights are labelled (est.)",
+          all(t.endswith(" kg (est.)") for t in texts), texts)
+    check("total says it includes estimates",
+          "incl. est." in plan["schedule"]["total_weight_text"],
+          plan["schedule"]["total_weight_text"])
+
+    unknown = [dict(m) for m in members]
+    unknown[0]["section"] = "UNKNOWN-SECTION"
+    unknown[0]["weight_kg"] = None
+    p_unk = pd.plan_panel_drawing("BD-1", unknown)
+    row0 = p_unk["schedule"]["rows"][0]
+    check("unknown weight is n/a, not 0.00",
+          row0["weight_text"] == "n/a" and not row0["weight_known"], row0)
+    check("total says unknown members are excluded",
+          "excl. n/a members" in p_unk["schedule"]["total_weight_text"],
+          p_unk["schedule"]["total_weight_text"])
+
+    all_unknown = []
+    for m in members:
+        c = dict(m)
+        c["section"] = "UNKNOWN-SECTION"
+        all_unknown.append(c)
+    p_all = pd.plan_panel_drawing("BD-1", all_unknown)
+    check("total is n/a when every weight is unknown",
+          p_all["schedule"]["total_weight_text"] == "n/a",
+          p_all["schedule"]["total_weight_text"])
+
+    known = [dict(m) for m in members]
+    for m in known:
+        m["weight_kg"] = 1.25
+    p_known = pd.plan_panel_drawing("BD-1", known)
+    check("known weights are plain numbers",
+          p_known["schedule"]["rows"][0]["weight_text"] == "1.25",
+          p_known["schedule"]["rows"][0])
+    check("known total has no estimate note",
+          p_known["schedule"]["total_weight_text"] == "15.00 kg",
+          p_known["schedule"]["total_weight_text"])
+
+    # cumulative vs chain, blocking spans
+    check("default stud dimension style is cumulative", pd.STUD_DIM_STYLE == "cumulative")
+    runs = plan["stud_dimension_runs"]
+    check("cumulative style draws one dimension per stud from the start",
+          len(runs) >= 6 and all(r["style"] == "cumulative" and len(r["refs"]) == 2
+                                 and abs(r["refs"][0] - plan["extents"]["min_x"]) < 0.01
+                                 for r in runs),
+          runs)
+    cum_vals = [r["values_mm"][0] for r in runs]
+    check("cumulative values increase from the start",
+          cum_vals == sorted(cum_vals) and cum_vals[-1] > cum_vals[0], cum_vals)
+    chain = pd.plan_panel_drawing("BD-1", members, stud_dim_style="chain")
+    cruns = chain["stud_dimension_runs"]
+    check("chain style is one run with segment values",
+          len(cruns) == 1 and cruns[0]["style"] == "chain" and len(cruns[0]["refs"]) > 2,
+          cruns)
+    spans = plan["blocking_span_dims"]
+    check("blocking spans are planned for each blocking member",
+          len(spans) == len(plan["blocking_dims"]) and len(spans) == 2, spans)
+    check("blocking span values match member ends",
+          all(abs(s["value_mm"] - abs(s["x1"] - s["x0"])) < 0.01 for s in spans), spans)
+
+    # transaction status helper
+    class FakeStatus(object):
+        def __init__(self, name):
+            self.name = name
+        def __str__(self):
+            return self.name
+    committed = FakeStatus("Committed")
+    check("fake Committed status is accepted",
+          pd.status_is_committed(committed, committed))
+    check("fake RolledBack status is rejected",
+          not pd.status_is_committed(FakeStatus("RolledBack"), committed))
+    raised = False
+    try:
+        pd.require_committed(FakeStatus("RolledBack"), "test", committed)
+    except RuntimeError:
+        raised = True
+    check("require_committed raises unless committed", raised)
+
+    # warning identity
+    class FakeId(object):
+        def __init__(self, v):
+            self.Value = v
+    class FakeWarn(object):
+        def __init__(self, fid, ids, text):
+            self.fid = fid
+            self.ids = ids
+            self.text = text
+        def GetFailureDefinitionId(self):
+            return self.fid
+        def GetFailingElements(self):
+            return [FakeId(i) for i in self.ids]
+        def GetAdditionalElements(self):
+            return []
+        def GetDescriptionText(self):
+            return self.text
+    before = [FakeWarn("A", [1], "old"), FakeWarn("B", [2], "keep")]
+    after = [FakeWarn("B", [2], "keep"), FakeWarn("A", [1], "old"), FakeWarn("C", [3], "new")]
+    msgs = pd.new_warning_messages(before, after)
+    check("new warnings detected by identity, not list position",
+          msgs == ["new"], msgs)
+    same = pd.new_warning_messages(before, list(reversed(before)))
+    check("reordered existing warnings are not reported as new", same == [], same)
+
+    # spacing precision
+    csv_close = "\r\n".join([
+        "DETAILS,,MULK Test",
+        "COMPONENT,BD1-S6,362S162-54(50),SV,INVERTED,1,2495.56,3406.00,1.44,3406.00,2497.00,91.95",
+        "COMPONENT,BD1-E2,362S162-54(50),EV,NORMAL,1,2495.56,3479.43,1.44,3479.43,2497.00,91.95",
+    ]) + "\r\n"
+    prog = preview.parse_program(csv_close)
+    warns = [p["text"] for p in prog["problems"] if p["level"] == preview.WARNING]
+    check("spacing message keeps 73.43 mm to two decimals",
+          len(warns) == 1 and "73.43" in warns[0] and "73.4 " not in warns[0], warns)
+    check("fmt_spacing keeps hundredths", preview.fmt_spacing(73.43) == "73.43")
+
+
 if __name__ == "__main__":
     test_bd1_plan()
     test_open_point_options()
     test_spacing_check()
     test_drawn_by_and_compat()
+    test_qa1_fixes()
     print("\nFAILURES: {}".format(len(FAILURES)))
     sys.exit(1 if FAILURES else 0)

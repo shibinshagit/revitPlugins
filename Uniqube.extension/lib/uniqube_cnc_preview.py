@@ -56,6 +56,13 @@ def fmt(value):
     return "0.00" if text == "-0.00" else text
 
 
+def fmt_spacing(value):
+    """Spacing warnings keep hundredths of a millimetre (e.g. 73.43), so a
+    close pair is never rounded to a misleading whole or tenth value."""
+    text = "{:.2f}".format(round(value + 1e-9, 2))
+    return "0.00" if text == "-0.00" else text
+
+
 def fmt_overall(value):
     """One decimal, for sizes worked out from the rows.
 
@@ -337,8 +344,8 @@ def check_stud_spacing(components, min_spacing=MIN_STUD_SPACING_MM):
                         u"{} and {}: stud spacing {} mm is below minimum {} mm".format(
                             comp_a.get("label"),
                             comp_b.get("label"),
-                            fmt(spacing),
-                            fmt(min_spacing),
+                            fmt_spacing(spacing),
+                            fmt_spacing(min_spacing),
                         ),
                         comp_b.get("index"),
                         comp_b.get("row"),
