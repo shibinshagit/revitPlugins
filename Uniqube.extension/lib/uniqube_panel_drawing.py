@@ -1,0 +1,1215 @@
+# -*- coding: utf-8 -*-
+"""Panel fabrication shop drawing planner (pure Python) and Revit builder.
+
+Split cleanly into two layers:
+  1. Pure-Python planning layer (no Revit imports): takes panel members and
+     returns a deterministic drawing plan (overall dims, web-referenced stud
+     dims, horizontal blocking dims, label-only tags, top-left schedule with
+     member and total weights, sheet/view names, formatted Drawn-by text, and
+     spacing warnings). Unit-tested on the box under Python 2.7 and Python 3.
+  2. Thin Revit layer (Autodesk.Revit.DB imported lazily inside functions):
+     turns the plan into a Revit elevation view, dimensions, tags, drafting
+     schedule, and ViewSheet on the loaded UniQube / Eurocon title block
+     inside a single TransactionGroup that rolls back completely on error.
+
+IronPython 2.7 compatible for Revit 2025 and Revit 2026.
+"""
+from __future__ import print_function
+
+import math
+import re
+
+import uniqube_cnc_preview as preview
+
+FT_TO_MM = 304.8
+MM_TO_FT = 1.0 / 304.8
+STEEL_DENSITY_KG_M3 = 7850.0
+
+# ---------------------------------------------------------------------------
+# Configurable settings — open points awaiting Dinesh's confirmation
+# ---------------------------------------------------------------------------
+
+# Open point 1 (awaiting Dinesh): how vertical studs are dimensioned from the
+# panel start point.
+#   "positions" -> cumulative distance from panel start (X = 0) to each stud web
+#   "lengths"   -> each stud's own cut length
+STUD_DIM_MODE = "positions"
+
+# Open point 2 (awaiting Dinesh): drop the panel prefix (e.g. "BD1-") from
+# member tags so tags display "E1", "E2", "S1".."S6", "TBOT1", "TTOP1".
+STRIP_PANEL_PREFIX = True
+
+# Open point 3 (awaiting Dinesh): which title-block / sheet parameter receives
+# the panel name (e.g. "BD-1").
+#   "Sheet Name"   -> sets Sheet Name and Elevation view name (default; keeps
+#                     the building's Project Name intact)
+#   "Project Name" -> also writes the panel name to Project Name on the sheet
+PANEL_NAME_FIELD = "Sheet Name"
+
+# Assumption (awaiting Dinesh): minimum allowed centre-to-centre spacing (mm)
+# between adjacent vertical studs / end studs.
+MIN_STUD_SPACING_MM = preview.MIN_STUD_SPACING_MM  # 100.0 mm
+
+# Loaded title block family name (never calls LoadFamily; stops if missing).
+TITLE_BLOCK_FAMILY_NAME = "UniQube Eurocon Title Block"
+TITLE_BLOCK_NAME_HINTS = ("UniQube", "Eurocon")
+
+# "Drawn by" overflow fix: the narrow Drawn-by cell on the UniQube / Eurocon
+# title block holds ~8 characters before overflowing into the drawing area
+# and adjacent Project number cell (e.g. "dineshRKWM9").
+MAX_DRAWN_BY_CHARS = 8
+DRAWN_BY_MODE = "truncate"  # "truncate" or "wrap"
+
+# Default elevation view scale (1:25 matches Dinesh's ILB-4 template sheet).
+DEFAULT_VIEW_SCALE = 25
+ELEVATION_CROP_MARGIN_MM = 350.0
+
+VERTICAL_STUD_ROLES = ("EV", "SV", "SW", "CR", "SD")
+BLOCKING_ROLES = ("HB", "NOGGIN", "BLOCKING", "SBW", "HDW", "HDD")
+TRACK_ROLES = ("TBOT", "TTOP", "BOTTOMCHORD", "TOPCHORD")
+
+_SSMA_RE = re.compile(
+    r"^\s*(\d{3,4})\s*([A-Za-z]+)\s*(\d{3})\s*-\s*(\d+(?:\.\d+)?)"
+)
+_METRIC_C_RE = re.compile(
+    r"^\s*[CcUu]\s*(\d+(?:\.\d+)?)\s*[-xX]\s*(\d+(?:\.\d+)?)\s*[-xX]\s*(\d+(?:\.\d+)?)"
+)
+_STRAP_RE = re.compile(
+    r"^\s*FS\s*(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)"
+)
+_AUTODESK_SUFFIX_RE = re.compile(r"^([a-z][a-z._-]{1,})([A-Z0-9]{3,})$")
+
+
+# ---------------------------------------------------------------------------
+# Revit 2025 / 2026 compatibility helper
+# ---------------------------------------------------------------------------
+def elem_id_int(element_id):
+    """Return an ElementId as an int on both Revit 2025 and Revit 2026.
+
+    Revit 2026 removed ElementId.IntegerValue in favour of ElementId.Value.
+    """
+    if element_id is None:
+        return -1
+    if hasattr(element_id, "Value"):
+        return int(element_id.Value)
+    return int(element_id.IntegerValue)
+
+
+# ---------------------------------------------------------------------------
+# Layer A: Pure-Python planning layer (no Revit imports)
+# ---------------------------------------------------------------------------
+def format_drawn_by(raw_value, max_chars=None, mode=None):
+    """Fit a drafter name cleanly inside the narrow title-block Drawn-by cell.
+
+    Handles domain prefixes (e.g. "MH\\dinesh" -> "dinesh"), Autodesk account
+    suffixes (e.g. "dineshRKWM9" -> "dinesh" in truncate mode), and general
+    long strings via truncation or two-line wrapping.
+    """
+    limit = MAX_DRAWN_BY_CHARS if max_chars is None else int(max_chars)
+    if limit < 1:
+        limit = 1
+    chosen_mode = (DRAWN_BY_MODE if mode is None else mode) or "truncate"
+    chosen_mode = chosen_mode.strip().lower()
+
+    text = u"" if raw_value is None else u"{}".format(raw_value)
+    text = text.replace(u"\r\n", u" ").replace(u"\r", u" ").replace(u"\n", u" ").strip()
+    if not text:
+        return u""
+
+    # Strip Windows domain prefix like "MH\rakesh".
+    if u"\\\\" in text:
+        text = text.split(u"\\\\")[-1].strip()
+    if u"\\" in text:
+        text = text.split(u"\\")[-1].strip()
+
+    if len(text) <= limit:
+        return text
+
+    if chosen_mode == "wrap":
+        first = text[:limit]
+        second = text[limit:limit * 2]
+        return first + u"\n" + second if second else first
+
+    # Truncate mode: if it looks like an Autodesk username + alphanumeric suffix
+    # (e.g. "dineshRKWM9"), keep the clean base handle when it fits.
+    m = _AUTODESK_SUFFIX_RE.match(text)
+    if m and len(m.group(1)) <= limit:
+        return m.group(1)
+
+    return text[:limit]
+
+
+def _compact_token(text):
+    return re.sub(r"[^A-Za-z0-9]+", "", str(text or "")).upper()
+
+
+def format_member_tag(label, panel_name="", strip_prefix=None):
+    """Format a member label for drawing tags.
+
+    When strip_prefix is True, removes leading panel prefixes such as
+    "BD1-S1" -> "S1", "BD-1-E1" -> "E1", "BD1_TTOP1" -> "TTOP1".
+    """
+    raw = (u"" if label is None else u"{}".format(label)).strip()
+    if not raw:
+        return u""
+    do_strip = STRIP_PANEL_PREFIX if strip_prefix is None else bool(strip_prefix)
+    if not do_strip:
+        return raw
+
+    candidates = []
+    if panel_name:
+        clean_panel = u"{}".format(panel_name).strip()
+        if clean_panel:
+            candidates.append(clean_panel)
+        compact = _compact_token(clean_panel)
+        if compact and compact not in candidates:
+            candidates.append(compact)
+
+    upper_raw = raw.upper()
+    for prefix in candidates:
+        upper_pref = prefix.upper()
+        for sep in (u"-", u"_", u" ", u":"):
+            token = upper_pref + sep
+            if upper_raw.startswith(token) and len(raw) > len(token):
+                return raw[len(token):].strip()
+
+    # Fallback: if no panel_name was given, strip a generic "<PANEL>-" prefix
+    # when the remainder looks like a member label (starts with a letter).
+    if not panel_name and u"-" in raw:
+        head, tail = raw.split(u"-", 1)
+        if head and tail and tail[0].isalpha():
+            return tail.strip()
+
+    return raw
+
+
+def estimate_weight_per_m_kg(section, role=""):
+    """Estimate linear steel weight (kg/m) from a CFS section designation.
+
+    Supports SSMA stud/track designations (e.g. "362S162-54(50)",
+    "600S162-54(50)", "362T125-54"), metric C sections ("C92-41-1.2"),
+    and BIMSF flat straps ("FS100x1.5"). Returns (kg_per_m, recognized).
+    """
+    sec = (section or "").strip()
+    if not sec:
+        return 0.0, False
+
+    m = _SSMA_RE.match(sec)
+    if m:
+        web_mm = int(m.group(1)) / 100.0 * 25.4
+        kind = m.group(2).upper()
+        flange_mm = int(m.group(3)) / 100.0 * 25.4
+        mil = float(m.group(4))
+        thickness_mm = mil / 1000.0 * 25.4
+        # Tracks ("T") have no lip return; studs ("S") have standard 0.5 in lip.
+        role_upper = (role or "").upper()
+        has_lip = (kind != "T") and (role_upper not in ("TBOT", "TTOP"))
+        lip_mm = 12.7 if has_lip else 0.0
+        developed_mm = web_mm + 2.0 * flange_mm + 2.0 * lip_mm
+        area_mm2 = developed_mm * thickness_mm
+        return area_mm2 * 1e-6 * STEEL_DENSITY_KG_M3, True
+
+    m = _METRIC_C_RE.match(sec)
+    if m:
+        web_mm = float(m.group(1))
+        flange_mm = float(m.group(2))
+        thickness_mm = float(m.group(3))
+        lip_mm = 10.0 if sec[0].upper() == "C" else 0.0
+        developed_mm = web_mm + 2.0 * flange_mm + 2.0 * lip_mm
+        area_mm2 = developed_mm * thickness_mm
+        return area_mm2 * 1e-6 * STEEL_DENSITY_KG_M3, True
+
+    m = _STRAP_RE.match(sec)
+    if m:
+        width_mm = float(m.group(1))
+        thickness_mm = float(m.group(2))
+        area_mm2 = width_mm * thickness_mm
+        return area_mm2 * 1e-6 * STEEL_DENSITY_KG_M3, True
+
+    return 0.0, False
+
+
+def _normalize_member(raw, index):
+    """Normalize a member dict into a consistent internal record."""
+    x0 = float(raw["x0"])
+    y0 = float(raw["y0"])
+    x1 = float(raw["x1"])
+    y1 = float(raw["y1"])
+    dx = x1 - x0
+    dy = y1 - y0
+    span = math.hypot(dx, dy)
+    ux, uy = (dx / span, dy / span) if span > 1e-6 else (1.0, 0.0)
+    length = float(raw["length"]) if raw.get("length") is not None else span
+
+    section = (raw.get("section") or "").strip()
+    role = (raw.get("role") or "").strip()
+    orient = (raw.get("orient") or "NORMAL").strip().upper()
+    if orient not in ("NORMAL", "INVERTED"):
+        orient = "NORMAL"
+
+    if raw.get("flange") is not None and float(raw["flange"]) > 0.0:
+        flange = float(raw["flange"])
+        flange_assumed = False
+    else:
+        flange, flange_assumed = preview.flange_width_mm(section)
+
+    depth = float(raw.get("depth") or 0.0)
+    label = (u"" if raw.get("label") is None else u"{}".format(raw.get("label"))).strip()
+    if not label:
+        label = u"M{}".format(index + 1)
+
+    return {
+        "index": index,
+        "row": raw.get("row", index + 1),
+        "id": raw.get("id"),
+        "label": label,
+        "section": section,
+        "role": role,
+        "orient": orient,
+        "length": length,
+        "span": span,
+        "x0": x0,
+        "y0": y0,
+        "x1": x1,
+        "y1": y1,
+        "ux": ux,
+        "uy": uy,
+        "nx": -uy,
+        "ny": ux,
+        "open_sign": -1 if orient == "INVERTED" else 1,
+        "flange": flange,
+        "flange_assumed": flange_assumed,
+        "depth": depth,
+        "weight_kg": raw.get("weight_kg"),
+        "weight_per_m_kg": raw.get("weight_per_m_kg"),
+    }
+
+
+def stud_web_x(member):
+    """X coordinate (mm) of a vertical member's web (closed) face.
+
+    Uses the exact same convention as uniqube_cnc_preview.web_edge():
+      - Positive sideways offset is the lip (open) side.
+      - Web side is at offset = -flange / 2.0.
+    """
+    p0, p1 = preview.web_edge(member)
+    return 0.5 * (p0[0] + p1[0])
+
+
+def _panel_bounds(members):
+    """Outer panel extents (min_x, min_y, max_x, max_y) in mm."""
+    if not members:
+        return 0.0, 0.0, 0.0, 0.0
+    xs = []
+    ys = []
+    for m in members:
+        for px, py in preview.outline(m):
+            xs.append(px)
+            ys.append(py)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _is_vertical_stud(member):
+    role = (member.get("role") or "").upper()
+    if role not in VERTICAL_STUD_ROLES:
+        return False
+    if preview.is_flat_strap(member):
+        return False
+    return abs(member["ux"]) < 0.2 and abs(member["uy"]) > 0.8
+
+
+def _is_horizontal_blocking(member):
+    role = (member.get("role") or "").upper()
+    if role in TRACK_ROLES:
+        return False
+    if preview.is_flat_strap(member):
+        return False
+    is_horiz = abs(member["uy"]) < 0.2 and abs(member["ux"]) > 0.8
+    if not is_horiz:
+        return False
+    if role in BLOCKING_ROLES:
+        return True
+    # Any non-track horizontal infill framing member counts as blocking.
+    return role not in VERTICAL_STUD_ROLES
+
+
+def _member_weight_kg(member):
+    """Return (weight_kg, estimated_flag, warning_or_None)."""
+    if member.get("weight_kg") is not None:
+        return round(float(member["weight_kg"]), 3), False, None
+    if member.get("weight_per_m_kg") is not None:
+        w = float(member["weight_per_m_kg"]) * (member["length"] / 1000.0)
+        return round(w, 3), False, None
+    kg_m, ok = estimate_weight_per_m_kg(member.get("section"), member.get("role"))
+    if ok:
+        w = kg_m * (member["length"] / 1000.0)
+        return round(w, 3), True, None
+    return 0.0, True, u"{}: weight unknown for section '{}'".format(
+        member["label"], member.get("section") or ""
+    )
+
+
+def plan_panel_drawing(
+    panel_name,
+    members,
+    job_name="",
+    drawn_by="",
+    project_number="",
+    sheet_number=None,
+    stud_dim_mode=None,
+    strip_panel_prefix=None,
+    panel_name_field=None,
+    min_stud_spacing_mm=None,
+    view_scale=None,
+    crop_margin_mm=None,
+    drawn_by_max_chars=None,
+    drawn_by_mode=None,
+):
+    """Build a complete, Revit-independent fabrication shop drawing plan.
+
+    Parameters
+    ----------
+    panel_name : str
+        Panel identifier, e.g. "BD-1".
+    members : list of dict
+        Member records (from uniqube_cnc_export.build_member_records,
+        uniqube_cnc_preview.parse_program, or synthetic test dicts).
+    """
+    clean_panel = (u"" if panel_name is None else u"{}".format(panel_name)).strip() or u"PANEL"
+    dim_mode = (STUD_DIM_MODE if stud_dim_mode is None else stud_dim_mode).strip().lower()
+    if dim_mode not in ("positions", "lengths"):
+        raise ValueError("Unsupported STUD_DIM_MODE: {}".format(dim_mode))
+
+    do_strip = STRIP_PANEL_PREFIX if strip_panel_prefix is None else bool(strip_panel_prefix)
+    name_field = PANEL_NAME_FIELD if panel_name_field is None else panel_name_field
+    min_spacing = (
+        MIN_STUD_SPACING_MM if min_stud_spacing_mm is None else float(min_stud_spacing_mm)
+    )
+    scale = DEFAULT_VIEW_SCALE if view_scale is None else int(view_scale)
+    margin = (
+        ELEVATION_CROP_MARGIN_MM if crop_margin_mm is None else float(crop_margin_mm)
+    )
+    db_max = MAX_DRAWN_BY_CHARS if drawn_by_max_chars is None else int(drawn_by_max_chars)
+    db_mode = DRAWN_BY_MODE if drawn_by_mode is None else drawn_by_mode
+
+    norm = [_normalize_member(m, idx) for idx, m in enumerate(members or [])]
+    if not norm:
+        raise ValueError("Panel '{}' has no members to draw".format(clean_panel))
+
+    min_x, min_y, max_x, max_y = _panel_bounds(norm)
+    width_mm = round(max_x - min_x, 2)
+    height_mm = round(max_y - min_y, 2)
+
+    # 1. Overall panel length and height dimensions
+    overall_dims = [
+        {
+            "kind": "overall_length",
+            "start": (round(min_x, 2), round(min_y, 2)),
+            "end": (round(max_x, 2), round(min_y, 2)),
+            "value_mm": width_mm,
+            "label": preview.fmt_overall(width_mm),
+        },
+        {
+            "kind": "overall_height",
+            "start": (round(min_x, 2), round(min_y, 2)),
+            "end": (round(min_x, 2), round(max_y, 2)),
+            "value_mm": height_mm,
+            "label": preview.fmt_overall(height_mm),
+        },
+    ]
+
+    # 2. Vertical stud dimensions — referenced to the stud WEB face only
+    studs = [m for m in norm if _is_vertical_stud(m)]
+    studs.sort(key=lambda m: (stud_web_x(m), m["row"]))
+    stud_dims = []
+    for m in studs:
+        wx = stud_web_x(m)
+        tag = format_member_tag(m["label"], clean_panel, strip_prefix=do_strip)
+        pos_from_start = round(wx - min_x, 2)
+        if abs(pos_from_start) < 0.05:
+            pos_from_start = 0.0
+        if dim_mode == "positions":
+            stud_dims.append({
+                "kind": "stud_position",
+                "mode": "positions",
+                "reference": "web",
+                "member_id": m["id"],
+                "label": m["label"],
+                "tag": tag,
+                "from_x": round(min_x, 2),
+                "to_x": round(wx, 2),
+                "value_mm": pos_from_start,
+            })
+        else:
+            stud_dims.append({
+                "kind": "stud_length",
+                "mode": "lengths",
+                "reference": "web",
+                "member_id": m["id"],
+                "label": m["label"],
+                "tag": tag,
+                "x": round(wx, 2),
+                "y0": round(min(m["y0"], m["y1"]), 2),
+                "y1": round(max(m["y0"], m["y1"]), 2),
+                "value_mm": round(m["length"], 2),
+            })
+
+    # 3. Horizontal blocking dimensions (height from panel bottom + span)
+    blockings = [m for m in norm if _is_horizontal_blocking(m)]
+    blockings.sort(key=lambda m: (0.5 * (m["y0"] + m["y1"]), min(m["x0"], m["x1"])))
+    blocking_dims = []
+    for m in blockings:
+        yc = 0.5 * (m["y0"] + m["y1"])
+        x_lo = min(m["x0"], m["x1"])
+        x_hi = max(m["x0"], m["x1"])
+        tag = format_member_tag(m["label"], clean_panel, strip_prefix=do_strip)
+        blocking_dims.append({
+            "kind": "blocking",
+            "member_id": m["id"],
+            "label": m["label"],
+            "tag": tag,
+            "y_mm": round(yc, 2),
+            "height_from_bottom_mm": round(yc - min_y, 2),
+            "x0": round(x_lo, 2),
+            "x1": round(x_hi, 2),
+            "length_mm": round(m["length"], 2),
+        })
+
+    # 4. Member tags (label only when STRIP_PANEL_PREFIX is True)
+    tags = []
+    for m in norm:
+        tag = format_member_tag(m["label"], clean_panel, strip_prefix=do_strip)
+        mx = 0.5 * (m["x0"] + m["x1"])
+        my = 0.5 * (m["y0"] + m["y1"])
+        angle_deg = round(math.degrees(math.atan2(m["uy"], m["ux"])), 1)
+        tags.append({
+            "member_id": m["id"],
+            "label": m["label"],
+            "tag": tag,
+            "role": m["role"],
+            "anchor_x": round(mx, 2),
+            "anchor_y": round(my, 2),
+            "angle_deg": angle_deg,
+        })
+
+    # 5. Member schedule (top-left of sheet): label, length, weight, total weight
+    schedule_rows = []
+    warnings = []
+    total_length_mm = 0.0
+    total_weight_kg = 0.0
+    any_estimated = False
+    for m in norm:
+        tag = format_member_tag(m["label"], clean_panel, strip_prefix=do_strip)
+        wt_kg, estimated, wt_warn = _member_weight_kg(m)
+        if estimated:
+            any_estimated = True
+        if wt_warn:
+            warnings.append(wt_warn)
+        length_r = round(m["length"], 2)
+        total_length_mm += length_r
+        total_weight_kg += wt_kg
+        schedule_rows.append({
+            "member_id": m["id"],
+            "label": m["label"],
+            "tag": tag,
+            "role": m["role"],
+            "section": m["section"],
+            "length_mm": length_r,
+            "weight_kg": round(wt_kg, 2),
+            "weight_estimated": estimated,
+        })
+
+    schedule = {
+        "placement": "top_left",
+        "columns": ["Label", "Length (mm)", "Weight (kg)"],
+        "rows": schedule_rows,
+        "total_length_mm": round(total_length_mm, 2),
+        "total_weight_kg": round(total_weight_kg, 2),
+        "any_weight_estimated": any_estimated,
+    }
+
+    # 6. Minimum stud-spacing check (reusing uniqube_cnc_preview logic)
+    for prob in preview.check_stud_spacing(norm, min_spacing=min_spacing):
+        warnings.append(prob["text"])
+
+    # 7. Sheet, view, and title-block metadata (with Drawn-by overflow fix)
+    resolved_sheet_number = (
+        clean_panel if sheet_number is None else u"{}".format(sheet_number).strip()
+    ) or clean_panel
+    resolved_sheet_name = clean_panel
+    resolved_view_name = u"Elevation - {}".format(clean_panel)
+    formatted_drawn_by = format_drawn_by(drawn_by, max_chars=db_max, mode=db_mode)
+
+    tb_params = {
+        "Drawn By": formatted_drawn_by,
+        name_field: clean_panel,
+    }
+    if name_field != "Project Name" and job_name:
+        tb_params["Project Name"] = u"{}".format(job_name).strip()
+    if project_number:
+        tb_params["Project Number"] = u"{}".format(project_number).strip()
+
+    return {
+        "panel_name": clean_panel,
+        "sheet_number": resolved_sheet_number,
+        "sheet_name": resolved_sheet_name,
+        "view_name": resolved_view_name,
+        "title_block_params": tb_params,
+        "drawn_by": formatted_drawn_by,
+        "extents": {
+            "min_x": round(min_x, 2),
+            "min_y": round(min_y, 2),
+            "max_x": round(max_x, 2),
+            "max_y": round(max_y, 2),
+            "width_mm": width_mm,
+            "height_mm": height_mm,
+        },
+        "crop_box": {
+            "min_x": round(min_x - margin, 2),
+            "min_y": round(min_y - margin, 2),
+            "max_x": round(max_x + margin, 2),
+            "max_y": round(max_y + margin, 2),
+        },
+        "overall_dims": overall_dims,
+        "stud_dims": stud_dims,
+        "blocking_dims": blocking_dims,
+        "tags": tags,
+        "schedule": schedule,
+        "warnings": warnings,
+        "settings": {
+            "stud_dim_mode": dim_mode,
+            "strip_panel_prefix": do_strip,
+            "panel_name_field": name_field,
+            "min_stud_spacing_mm": min_spacing,
+            "view_scale": scale,
+            "drawn_by_max_chars": db_max,
+            "drawn_by_mode": db_mode,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Layer B: Thin Revit API layer (lazy Revit imports; never saves/closes doc)
+# ---------------------------------------------------------------------------
+def _symbol_display_name(symbol):
+    fam = ""
+    typ = ""
+    try:
+        fam = (symbol.FamilyName or "").strip()
+    except Exception:
+        pass
+    try:
+        from Autodesk.Revit.DB import BuiltInParameter
+
+        p = symbol.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.HasValue:
+            typ = (p.AsString() or "").strip()
+        else:
+            typ = (getattr(symbol, "Name", None) or "").strip()
+    except Exception:
+        pass
+    if fam and typ:
+        return u"{} : {}".format(fam, typ)
+    return fam or typ or u"(unnamed)"
+
+
+def list_loaded_title_blocks(doc):
+    """Return display names of all loaded title block FamilySymbols."""
+    from Autodesk.Revit.DB import BuiltInCategory, FilteredElementCollector
+
+    symbols = (
+        FilteredElementCollector(doc)
+        .OfCategory(BuiltInCategory.OST_TitleBlocks)
+        .WhereElementIsElementType()
+        .ToElements()
+    )
+    return sorted(_symbol_display_name(s) for s in symbols)
+
+
+def find_title_block_type(doc, family_name=None, hints=None):
+    """Locate a loaded title block FamilySymbol by name. Never loads families."""
+    from Autodesk.Revit.DB import BuiltInCategory, FilteredElementCollector
+
+    target = (TITLE_BLOCK_FAMILY_NAME if family_name is None else family_name) or ""
+    target_lower = target.strip().lower()
+    hint_list = TITLE_BLOCK_NAME_HINTS if hints is None else hints
+
+    symbols = list(
+        FilteredElementCollector(doc)
+        .OfCategory(BuiltInCategory.OST_TitleBlocks)
+        .WhereElementIsElementType()
+        .ToElements()
+    )
+    if not symbols:
+        return None
+
+    # 1. Exact match on FamilyName or full "Family : Type" display name.
+    for sym in symbols:
+        fam = (getattr(sym, "FamilyName", None) or "").strip().lower()
+        disp = _symbol_display_name(sym).lower()
+        if target_lower and (fam == target_lower or disp == target_lower):
+            return sym
+
+    # 2. Substring match on target name.
+    if target_lower:
+        for sym in symbols:
+            disp = _symbol_display_name(sym).lower()
+            if target_lower in disp:
+                return sym
+
+    # 3. Hint match (e.g. "UniQube", "Eurocon").
+    for hint in (hint_list or ()):
+        h = (hint or "").strip().lower()
+        if not h:
+            continue
+        for sym in symbols:
+            disp = _symbol_display_name(sym).lower()
+            if h in disp:
+                return sym
+
+    return None
+
+
+def _extract_revit_member_weight_kg(doc, element, length_mm):
+    """Read member weight (kg) from Revit parameters if present, else None."""
+    try:
+        for name in ("BIMSF_Weight", "Weight", "Structural Weight", "Mass"):
+            p = element.LookupParameter(name)
+            if p and p.HasValue and p.StorageType.ToString() == "Double":
+                val = p.AsDouble()
+                if val > 0.0:
+                    return val
+        et = doc.GetElement(element.GetTypeId())
+        if et is not None:
+            for name in ("W", "Weight per Unit Length", "Linear Weight", "Unit Weight"):
+                p = et.LookupParameter(name)
+                if p and p.HasValue and p.StorageType.ToString() == "Double":
+                    val = p.AsDouble()
+                    if val > 0.0:
+                        return val * (length_mm / 1000.0)
+    except Exception:
+        pass
+    return None
+
+
+def _unique_view_name(doc, base_name):
+    from Autodesk.Revit.DB import FilteredElementCollector, View
+
+    existing = set()
+    for v in FilteredElementCollector(doc).OfClass(View):
+        try:
+            existing.add(v.Name)
+        except Exception:
+            pass
+    if base_name not in existing:
+        return base_name
+    suffix = 2
+    while u"{} ({})".format(base_name, suffix) in existing:
+        suffix += 1
+    return u"{} ({})".format(base_name, suffix)
+
+
+def _unique_sheet_number(doc, base_number):
+    from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet
+
+    existing = set()
+    for s in FilteredElementCollector(doc).OfClass(ViewSheet):
+        try:
+            existing.add(s.SheetNumber)
+        except Exception:
+            pass
+    if base_number not in existing:
+        return base_number
+    suffix = 2
+    while u"{}-{}".format(base_number, suffix) in existing:
+        suffix += 1
+    return u"{}-{}".format(base_number, suffix)
+
+
+def _local_to_world_xyz(origin, ux, uy, z0_mm, lx_mm, ly_mm, depth_offset_mm=0.0):
+    from Autodesk.Revit.DB import XYZ
+
+    ox_ft, oy_ft = origin
+    # Out-of-plane normal (right-hand perpendicular to panel X axis in XY plane)
+    nx, ny = -uy, ux
+    wx = ox_ft + (lx_mm * ux + depth_offset_mm * nx) * MM_TO_FT
+    wy = oy_ft + (lx_mm * uy + depth_offset_mm * ny) * MM_TO_FT
+    wz = (z0_mm + ly_mm) * MM_TO_FT
+    return XYZ(wx, wy, wz)
+
+
+def _find_view_family_type_id(doc, view_family):
+    from Autodesk.Revit.DB import FilteredElementCollector, ViewFamilyType
+
+    for vft in FilteredElementCollector(doc).OfClass(ViewFamilyType):
+        try:
+            if vft.ViewFamily == view_family:
+                return vft.Id
+        except Exception:
+            pass
+    return None
+
+
+def _default_text_note_type_id(doc):
+    from Autodesk.Revit.DB import FilteredElementCollector, TextNoteType
+
+    types = list(FilteredElementCollector(doc).OfClass(TextNoteType))
+    if not types:
+        raise RuntimeError("No TextNoteType found in the active document.")
+    return types[0].Id
+
+
+def _set_param_if_writable(element, param_name, value):
+    if element is None or not param_name or value is None:
+        return False
+    try:
+        p = element.LookupParameter(param_name)
+        if p and not p.IsReadOnly and p.StorageType.ToString() == "String":
+            p.Set(u"{}".format(value))
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _create_elevation_view(doc, plan, origin, ux, uy, z0_mm, max_depth_mm):
+    from Autodesk.Revit.DB import (
+        BoundingBoxXYZ,
+        Transform,
+        ViewDetailLevel,
+        ViewFamily,
+        ViewSection,
+        XYZ,
+    )
+
+    sec_type_id = _find_view_family_type_id(doc, ViewFamily.Section)
+    if sec_type_id is None:
+        raise RuntimeError("No Section ViewFamilyType found in the active document.")
+
+    crop = plan["crop_box"]
+    mid_x = 0.5 * (crop["min_x"] + crop["max_x"])
+    mid_y = 0.5 * (crop["min_y"] + crop["max_y"])
+    half_w = 0.5 * (crop["max_x"] - crop["min_x"]) * MM_TO_FT
+    half_h = 0.5 * (crop["max_y"] - crop["min_y"]) * MM_TO_FT
+    half_d = max(300.0, max_depth_mm * 1.5) * MM_TO_FT
+
+    t = Transform.Identity
+    t.Origin = _local_to_world_xyz(origin, ux, uy, z0_mm, mid_x, mid_y, 0.0)
+    t.BasisX = XYZ(ux, uy, 0.0)
+    t.BasisY = XYZ(0.0, 0.0, 1.0)
+    t.BasisZ = XYZ(uy, -ux, 0.0)  # View direction looks at the panel face
+
+    bbox = BoundingBoxXYZ()
+    bbox.Transform = t
+    bbox.Min = XYZ(-half_w, -half_h, -half_d)
+    bbox.Max = XYZ(half_w, half_h, half_d)
+
+    view = ViewSection.CreateSection(doc, sec_type_id, bbox)
+    view.Name = _unique_view_name(doc, plan["view_name"])
+    view.Scale = plan["settings"]["view_scale"]
+    try:
+        view.DetailLevel = ViewDetailLevel.Fine
+    except Exception:
+        pass
+    try:
+        view.CropBoxActive = True
+        view.CropBoxVisible = False
+    except Exception:
+        pass
+    return view
+
+
+def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1):
+    """Create detail-line reference curves and a linear dimension between them.
+
+    Using detail lines placed at the exact planned coordinates (e.g. stud web
+    faces) guarantees valid Reference objects across all Revit 2025/2026
+    framing families, even when family geometry faces are not directly
+    referenceable in section views.
+    """
+    from Autodesk.Revit.DB import Line, ReferenceArray
+
+    refs = ReferenceArray()
+    for p0, p1 in ref_segments:
+        if p0.DistanceTo(p1) < 1e-4:
+            continue
+        dc = doc.Create.NewDetailCurve(view, Line.CreateBound(p0, p1))
+        refs.Append(dc.GeometryCurve.Reference)
+
+    if refs.Size < 2:
+        return None
+    if dim_p0.DistanceTo(dim_p1) < 1e-4:
+        return None
+    return doc.Create.NewDimension(view, Line.CreateBound(dim_p0, dim_p1), refs)
+
+
+def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
+    from Autodesk.Revit.DB import TextNote, TextNoteOptions
+
+    ext = plan["extents"]
+    min_x, min_y = ext["min_x"], ext["min_y"]
+    max_x, max_y = ext["max_x"], ext["max_y"]
+
+    def pt(lx, ly):
+        return _local_to_world_xyz(origin, ux, uy, z0_mm, lx, ly, 0.0)
+
+    # 1. Overall length dimension (below bottom track)
+    _add_detail_line_dim(
+        doc,
+        view,
+        [(pt(min_x, min_y - 40.0), pt(min_x, min_y - 220.0)),
+         (pt(max_x, min_y - 40.0), pt(max_x, min_y - 220.0))],
+        pt(min_x, min_y - 180.0),
+        pt(max_x, min_y - 180.0),
+    )
+
+    # 2. Overall height dimension (left of left end stud)
+    _add_detail_line_dim(
+        doc,
+        view,
+        [(pt(min_x - 40.0, min_y), pt(min_x - 220.0, min_y)),
+         (pt(min_x - 40.0, max_y), pt(min_x - 220.0, max_y))],
+        pt(min_x - 180.0, min_y),
+        pt(min_x - 180.0, max_y),
+    )
+
+    # 3. Stud dimensions — referenced to stud webs only
+    stud_dims = plan["stud_dims"]
+    if plan["settings"]["stud_dim_mode"] == "positions":
+        # Cumulative / chain dimension along the top from panel start to each stud web
+        seen_x = []
+        ref_segs = []
+        # Always include start point (min_x)
+        seen_x.append(min_x)
+        ref_segs.append((pt(min_x, max_y + 40.0), pt(min_x, max_y + 220.0)))
+        for sd in stud_dims:
+            wx = sd["to_x"]
+            if any(abs(wx - sx) < 0.5 for sx in seen_x):
+                continue
+            seen_x.append(wx)
+            ref_segs.append((pt(wx, max_y + 40.0), pt(wx, max_y + 220.0)))
+        if len(ref_segs) >= 2:
+            _add_detail_line_dim(
+                doc,
+                view,
+                ref_segs,
+                pt(min_x, max_y + 180.0),
+                pt(max_x, max_y + 180.0),
+            )
+    else:
+        # Individual stud length dimensions
+        for sd in stud_dims:
+            wx = sd["x"]
+            _add_detail_line_dim(
+                doc,
+                view,
+                [(pt(wx - 20.0, sd["y0"]), pt(wx + 20.0, sd["y0"])),
+                 (pt(wx - 20.0, sd["y1"]), pt(wx + 20.0, sd["y1"]))],
+                pt(wx + 35.0, sd["y0"]),
+                pt(wx + 35.0, sd["y1"]),
+            )
+
+    # 4. Horizontal blocking dimensions (height from panel bottom on right side)
+    blocking_ys = []
+    for bd in plan["blocking_dims"]:
+        if not any(abs(bd["y_mm"] - y) < 1.0 for y in blocking_ys):
+            blocking_ys.append(bd["y_mm"])
+    if blocking_ys:
+        ref_segs = [(pt(max_x + 40.0, min_y), pt(max_x + 220.0, min_y))]
+        for by in sorted(blocking_ys):
+            ref_segs.append((pt(max_x + 40.0, by), pt(max_x + 220.0, by)))
+        ref_segs.append((pt(max_x + 40.0, max_y), pt(max_x + 220.0, max_y)))
+        _add_detail_line_dim(
+            doc,
+            view,
+            ref_segs,
+            pt(max_x + 180.0, min_y),
+            pt(max_x + 180.0, max_y),
+        )
+
+    # 5. Label-only member tags (TextNote fallback guarantees exact short labels)
+    note_type_id = _default_text_note_type_id(doc)
+    opts = TextNoteOptions(note_type_id)
+    for tag in plan["tags"]:
+        if not tag["tag"]:
+            continue
+        TextNote.Create(
+            doc,
+            view.Id,
+            pt(tag["anchor_x"], tag["anchor_y"]),
+            tag["tag"],
+            opts,
+        )
+
+
+def _create_schedule_drafting_view(doc, plan):
+    """Build a top-left member schedule as a DraftingView table.
+
+    A DraftingView table is used instead of a Revit ViewSchedule because
+    Revit ViewSchedules cannot display stripped short labels (e.g. "E1",
+    "S1") or calculated CFS section weights when the framing family does
+    not carry a Weight shared parameter.
+    """
+    from Autodesk.Revit.DB import (
+        Line,
+        TextNote,
+        TextNoteOptions,
+        ViewDrafting,
+        ViewFamily,
+        XYZ,
+    )
+
+    draft_type_id = _find_view_family_type_id(doc, ViewFamily.Drafting)
+    if draft_type_id is None:
+        raise RuntimeError("No Drafting ViewFamilyType found in the active document.")
+
+    sched_view = ViewDrafting.Create(doc, draft_type_id)
+    sched_view.Name = _unique_view_name(
+        doc, u"Schedule - {}".format(plan["panel_name"])
+    )
+    sched_view.Scale = 1
+
+    note_type_id = _default_text_note_type_id(doc)
+    opts = TextNoteOptions(note_type_id)
+
+    # Column widths and row height on sheet (mm, converted to ft at 1:1 scale)
+    col_x = [0.0, 28.0, 60.0, 92.0]  # Label | Length (mm) | Weight (kg)
+    row_h = 6.0
+
+    rows = plan["schedule"]["rows"]
+    total_rows = len(rows) + 2  # header + members + total
+    table_h = total_rows * row_h
+
+    def spt(x_mm, y_mm):
+        return XYZ(x_mm * MM_TO_FT, y_mm * MM_TO_FT, 0.0)
+
+    # Horizontal grid lines
+    for r in range(total_rows + 1):
+        y = table_h - r * row_h
+        doc.Create.NewDetailCurve(
+            sched_view, Line.CreateBound(spt(col_x[0], y), spt(col_x[-1], y))
+        )
+
+    # Vertical grid lines
+    for x in col_x:
+        doc.Create.NewDetailCurve(
+            sched_view, Line.CreateBound(spt(x, 0.0), spt(x, table_h))
+        )
+
+    # Header row
+    headers = plan["schedule"]["columns"]
+    header_y = table_h - 1.5
+    for idx, title in enumerate(headers):
+        TextNote.Create(doc, sched_view.Id, spt(col_x[idx] + 1.5, header_y), title, opts)
+
+    # Member rows
+    for idx, row in enumerate(rows):
+        y = table_h - (idx + 1) * row_h - 1.5
+        vals = [
+            row["tag"],
+            u"{:.2f}".format(row["length_mm"]),
+            u"{:.2f}".format(row["weight_kg"]),
+        ]
+        for c_idx, val in enumerate(vals):
+            TextNote.Create(doc, sched_view.Id, spt(col_x[c_idx] + 1.5, y), val, opts)
+
+    # Total weight row
+    total_y = row_h - 1.5
+    total_vals = [
+        u"TOTAL",
+        u"{:.2f}".format(plan["schedule"]["total_length_mm"]),
+        u"{:.2f}".format(plan["schedule"]["total_weight_kg"]),
+    ]
+    for c_idx, val in enumerate(total_vals):
+        TextNote.Create(doc, sched_view.Id, spt(col_x[c_idx] + 1.5, total_y), val, opts)
+
+    return sched_view
+
+
+def _sheet_placement_points(sheet):
+    """Return (schedule_top_left_xyz, elevation_center_xyz) inside sheet bounds."""
+    from Autodesk.Revit.DB import XYZ
+
+    try:
+        outline = sheet.Outline
+        min_u, min_v = outline.Min.U, outline.Min.V
+        max_u, max_v = outline.Max.U, outline.Max.V
+    except Exception:
+        # Fallback to A3-ish landscape sheet in feet (~420 x 297 mm)
+        min_u, min_v = 0.0, 0.0
+        max_u, max_v = 420.0 * MM_TO_FT, 297.0 * MM_TO_FT
+
+    w = max_u - min_u
+    h = max_v - min_v
+    # Right ~20% is the UniQube / Eurocon title block column; drawing area is left ~80%.
+    draw_w = w * 0.78
+    sched_pt = XYZ(min_u + draw_w * 0.16, max_v - h * 0.22, 0.0)
+    elev_pt = XYZ(min_u + draw_w * 0.56, min_v + h * 0.45, 0.0)
+    return sched_pt, elev_pt
+
+
+def create_panel_shop_drawing(
+    doc,
+    unit,
+    job_name="",
+    drawn_by="",
+    project_number="",
+    title_block_name=None,
+    stud_dim_mode=None,
+    strip_panel_prefix=None,
+    panel_name_field=None,
+    min_stud_spacing_mm=None,
+):
+    """Create elevation view, annotations, schedule, and sheet for one panel.
+
+    All document modifications run inside a single TransactionGroup that rolls
+    back completely on any error. Never saves or closes the document.
+    """
+    from Autodesk.Revit.DB import (
+        BuiltInCategory,
+        BuiltInParameter,
+        FilteredElementCollector,
+        Transaction,
+        TransactionGroup,
+        ViewSheet,
+        Viewport,
+    )
+    import uniqube_cnc_export as cnc
+
+    tb_symbol = find_title_block_type(doc, family_name=title_block_name)
+    if tb_symbol is None:
+        raise RuntimeError(
+            "Title block '{}' is not loaded in this document. "
+            "No changes were made.".format(
+                title_block_name or TITLE_BLOCK_FAMILY_NAME
+            )
+        )
+
+    members = unit.get("members") or []
+    records = cnc.build_member_records(doc, members)
+    if not records:
+        raise ValueError(
+            "No exportable structural framing found in panel '{}'.".format(
+                unit.get("name")
+            )
+        )
+
+    origin, ux, uy, z0_mm = cnc._build_local_frame(doc, members)
+
+    # Enrich records with Revit weights where available (pure-Python fallback otherwise)
+    max_depth_mm = 152.4
+    for rec in records:
+        el = rec.get("element")
+        if el is not None:
+            wt = _extract_revit_member_weight_kg(doc, el, rec["length"])
+            if wt is not None:
+                rec["weight_kg"] = wt
+        if rec.get("depth") and rec["depth"] > max_depth_mm:
+            max_depth_mm = rec["depth"]
+
+    plan = plan_panel_drawing(
+        panel_name=unit.get("name") or "Panel",
+        members=records,
+        job_name=job_name,
+        drawn_by=drawn_by,
+        project_number=project_number,
+        stud_dim_mode=stud_dim_mode,
+        strip_panel_prefix=strip_panel_prefix,
+        panel_name_field=panel_name_field,
+        min_stud_spacing_mm=min_stud_spacing_mm,
+    )
+
+    warnings_before = len(list(doc.GetWarnings()))
+
+    tg = TransactionGroup(
+        doc, u"UNIQUBE: Panel Shop Drawing - {}".format(plan["panel_name"])
+    )
+    tg.Start()
+    try:
+        # Transaction 1: elevation view + dimensions + tags + drafting schedule
+        t1 = Transaction(doc, u"Create panel elevation and schedule")
+        t1.Start()
+        try:
+            elev_view = _create_elevation_view(
+                doc, plan, origin, ux, uy, z0_mm, max_depth_mm
+            )
+            _annotate_elevation_view(doc, elev_view, plan, origin, ux, uy, z0_mm)
+            sched_view = _create_schedule_drafting_view(doc, plan)
+            t1.Commit()
+        except Exception:
+            if t1.HasStarted():
+                t1.RollBack()
+            raise
+
+        # Transaction 2: sheet + title block parameters + viewports
+        t2 = Transaction(doc, u"Create panel shop drawing sheet")
+        t2.Start()
+        try:
+            sheet = ViewSheet.Create(doc, tb_symbol.Id)
+            sheet.SheetNumber = _unique_sheet_number(doc, plan["sheet_number"])
+            sheet.Name = plan["sheet_name"]
+
+            # Apply formatted Drawn By via BuiltInParameter (prevents overflow)
+            try:
+                p_drawn = sheet.get_Parameter(BuiltInParameter.SHEET_DRAWN_BY)
+                if p_drawn and not p_drawn.IsReadOnly:
+                    p_drawn.Set(plan["drawn_by"])
+            except Exception:
+                pass
+
+            # Populate sheet parameters only where they exist and are writable
+            for param_name, val in plan["title_block_params"].items():
+                if param_name == "Sheet Name":
+                    sheet.Name = u"{}".format(val)
+                else:
+                    _set_param_if_writable(sheet, param_name, val)
+
+            # Also apply to placed TitleBlock instance if it exposes those params
+            tb_instances = (
+                FilteredElementCollector(doc, sheet.Id)
+                .OfCategory(BuiltInCategory.OST_TitleBlocks)
+                .WhereElementIsNotElementType()
+                .ToElements()
+            )
+            for tb_inst in tb_instances:
+                for param_name, val in plan["title_block_params"].items():
+                    if param_name != "Sheet Name":
+                        _set_param_if_writable(tb_inst, param_name, val)
+
+            doc.Regenerate()
+
+            sched_pt, elev_pt = _sheet_placement_points(sheet)
+            Viewport.Create(doc, sheet.Id, sched_view.Id, sched_pt)
+            Viewport.Create(doc, sheet.Id, elev_view.Id, elev_pt)
+            t2.Commit()
+        except Exception:
+            if t2.HasStarted():
+                t2.RollBack()
+            raise
+
+        # Collect any new Revit warnings before assimilating the group
+        all_warnings = list(doc.GetWarnings())
+        revit_warnings = []
+        for w in all_warnings[warnings_before:]:
+            try:
+                revit_warnings.append(w.GetDescriptionText())
+            except Exception:
+                pass
+
+        tg.Assimilate()
+    except Exception:
+        if tg.HasStarted():
+            tg.RollBack()
+        raise
+
+    return {
+        "sheet_id": elem_id_int(sheet.Id),
+        "sheet_number": sheet.SheetNumber,
+        "sheet_name": sheet.Name,
+        "view_id": elem_id_int(elev_view.Id),
+        "view_name": elev_view.Name,
+        "schedule_view_id": elem_id_int(sched_view.Id),
+        "schedule_view_name": sched_view.Name,
+        "plan": plan,
+        "revit_warnings": revit_warnings,
+    }

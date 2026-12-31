@@ -17,6 +17,12 @@ _FIXED_FIELDS = 12
 _LENGTH_TOL_MM = 1.5
 _STATION_TOL_MM = 0.01
 
+# Minimum allowed centre-to-centre spacing (mm) between adjacent vertical
+# wall studs / end studs. Assumption: 100.0 mm until Dinesh confirms the shop
+# minimum (awaiting Dinesh).
+MIN_STUD_SPACING_MM = 100.0
+STUD_SPACING_ROLES = ("EV", "SV", "SW", "CR", "SD")
+
 COVER_ROLES = ("TBOT", "TTOP", "BOTTOMCHORD", "TOPCHORD")
 WALL_TRACK_ROLES = ("TBOT", "TTOP")
 ORIENTATIONS = ("NORMAL", "INVERTED")
@@ -226,6 +232,7 @@ def parse_program(text):
         _check_component(comp, problems)
 
     _check_labels(components, problems)
+    _check_stud_spacing(components, problems)
     if not components:
         problems.append(_problem(ERROR, u"No COMPONENT rows in the program"))
     return {"job": job, "components": components, "problems": problems}
@@ -285,6 +292,64 @@ def _check_labels(components, problems):
                 comp["row"],
             )
         )
+
+
+def check_stud_spacing(components, min_spacing=MIN_STUD_SPACING_MM):
+    """Return warning problems for adjacent vertical studs closer than min_spacing.
+
+    Measured centre-to-centre along the panel X axis between upright wall
+    members whose vertical spans overlap (so cripples stacked above/below an
+    opening do not falsely trigger). Exact duplicate rows already flagged by
+    _check_labels are skipped to avoid duplicate warnings.
+    """
+    verticals = []
+    for comp in components:
+        role = (comp.get("role") or "").upper()
+        if role not in STUD_SPACING_ROLES:
+            continue
+        if is_flat_strap(comp):
+            continue
+        if abs(comp.get("ux", 0.0)) >= 0.2 or abs(comp.get("uy", 0.0)) <= 0.8:
+            continue
+        xc = 0.5 * (comp["x0"] + comp["x1"])
+        y_lo = min(comp["y0"], comp["y1"])
+        y_hi = max(comp["y0"], comp["y1"])
+        verticals.append((xc, y_lo, y_hi, comp))
+
+    verticals.sort(key=lambda item: (item[0], item[3].get("row") or 0))
+
+    found = []
+    for idx in range(len(verticals) - 1):
+        xc_a, y_lo_a, y_hi_a, comp_a = verticals[idx]
+        # Compare against the next vertically overlapping stud to the right.
+        for nxt in range(idx + 1, len(verticals)):
+            xc_b, y_lo_b, y_hi_b, comp_b = verticals[nxt]
+            overlap = min(y_hi_a, y_hi_b) - max(y_lo_a, y_lo_b)
+            if overlap <= 1.0:
+                continue
+            spacing = abs(xc_b - xc_a)
+            if comp_a.get("label") == comp_b.get("label") and spacing < 1e-3:
+                break
+            if spacing < float(min_spacing) - 1e-6:
+                found.append(
+                    _problem(
+                        WARNING,
+                        u"{} and {}: stud spacing {} mm is below minimum {} mm".format(
+                            comp_a.get("label"),
+                            comp_b.get("label"),
+                            fmt(spacing),
+                            fmt(min_spacing),
+                        ),
+                        comp_b.get("index"),
+                        comp_b.get("row"),
+                    )
+                )
+            break
+    return found
+
+
+def _check_stud_spacing(components, problems, min_spacing=MIN_STUD_SPACING_MM):
+    problems.extend(check_stud_spacing(components, min_spacing=min_spacing))
 
 
 # --- geometry ---------------------------------------------------------------

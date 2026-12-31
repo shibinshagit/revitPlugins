@@ -1,4 +1,4 @@
-﻿title: Structural
+title: Structural
 tooltip: BIMSF panel setup, grouping, assemblies, reporting, and CNC export.
 author: Uniqube
 layout:
@@ -10,3 +10,4 @@ layout:
   - AdvancePositionID
   - MasterPanelList
   - GenerateCNC
+  - PanelShopDrawing
