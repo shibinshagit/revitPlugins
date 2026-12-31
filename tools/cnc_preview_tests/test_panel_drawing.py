@@ -394,11 +394,167 @@ def test_qa1_fixes():
     check("fmt_spacing keeps hundredths", preview.fmt_spacing(73.43) == "73.43")
 
 
+def test_qa2_fixes():
+    print("QA2 fixes")
+    class NetError(Exception):
+        def __init__(self, message):
+            Exception.__init__(self, message)
+            self.Message = message
+    import types
+    members = _bd1_members()
+    plan = pd.plan_panel_drawing("BD-1", members)
+    ext = plan["extents"]
+    crop = plan["crop_box"]
+    runs = plan["stud_dimension_runs"]
+    check("BD-1 has 7 cumulative dimension rows", len(runs) == 7, len(runs))
+    tops = [ext["max_y"] + pd.cumulative_dim_offset(i) + pd.STUD_DIM_REF_EXTENSION_MM
+            for i in range(len(runs))]
+    check("BD-1 crop contains all 7 cumulative dimensions and reference ends",
+          all(t < crop["max_y"] for t in tops), (tops, crop))
+    check("last BD-1 dimension has the full crop margin above it",
+          abs((crop["max_y"] - tops[-1]) - pd.ELEVATION_CROP_MARGIN_MM) < 0.02,
+          (tops, crop))
+    check("BD-1 side and bottom crop margins are unchanged",
+          abs(ext["min_x"] - crop["min_x"] - 350.0) < 0.02
+          and abs(crop["max_x"] - ext["max_x"] - 350.0) < 0.02
+          and abs(ext["min_y"] - crop["min_y"] - 350.0) < 0.02, crop)
+
+    chain = pd.plan_panel_drawing("BD-1", members, stud_dim_style="chain")
+    lengths = pd.plan_panel_drawing("BD-1", members, stud_dim_mode="lengths")
+    check("chain and length modes keep the original top margin",
+          abs(chain["crop_box"]["max_y"] - chain["extents"]["max_y"] - 350.0) < 0.02
+          and abs(lengths["crop_box"]["max_y"] - lengths["extents"]["max_y"] - 350.0) < 0.02)
+
+    more = [dict(m) for m in members]
+    for i in range(10):
+        m = dict(members[2])
+        x = 450.0 + i * 50.0
+        m.update({"id": 100 + i, "label": "BD1-S{}".format(20 + i), "x0": x, "x1": x})
+        more.append(m)
+    big = pd.plan_panel_drawing("BD-1", more)
+    n = len(big["stud_dimension_runs"])
+    check("crop grows with additional dimension rows",
+          n > 7 and big["crop_box"]["max_y"] > crop["max_y"]
+          and big["crop_box"]["max_y"] > big["extents"]["max_y"] + pd.cumulative_dim_offset(n - 1),
+          (n, big["crop_box"]))
+
+    fit = pd.plan_viewport_fit(plan, 594.0, 420.0)
+    left, bottom, right, top = pd.sheet_drawing_area(594.0, 420.0)
+    cx, cy = fit["center"]
+    w, h = fit["size"]
+    check("BD-1 stays at 1:25 and fits an A2 sheet",
+          fit["fits"] and fit["scale"] == 25 and fit["warning"] is None
+          and cx - w / 2.0 >= left - 0.01 and cx + w / 2.0 <= right + 0.01
+          and cy - h / 2.0 >= bottom - 0.01 and cy + h / 2.0 <= top + 0.01, fit)
+
+    small = pd.plan_viewport_fit(plan, 260.0, 160.0)
+    check("viewport is scaled down on a smaller sheet and warns",
+          small["fits"] and small["scale"] > 25 and "scale changed" in (small["warning"] or ""),
+          small)
+    left, bottom, right, top = pd.sheet_drawing_area(260.0, 160.0)
+    cx, cy = small["center"]
+    w, h = small["size"]
+    check("rescaled viewport is inside the smaller sheet drawing area",
+          cx - w / 2.0 >= left - 0.01 and cx + w / 2.0 <= right + 0.01
+          and cy - h / 2.0 >= bottom - 0.01 and cy + h / 2.0 <= top + 0.01, small)
+    tiny = pd.plan_viewport_fit(plan, 20.0, 10.0)
+    check("viewport that cannot fit warns",
+          not tiny["fits"] and "does not fit" in (tiny["warning"] or ""), tiny)
+
+    class Storage(object):
+        def ToString(self):
+            return "String"
+
+    class Param(object):
+        IsReadOnly = False
+        StorageType = Storage()
+        def __init__(self, result):
+            self.result = result
+        def Set(self, value):
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    class Elem(object):
+        def __init__(self, p):
+            self.p = p
+        def LookupParameter(self, name):
+            return self.p
+
+    warns = []
+    ok = pd._set_param_if_writable(Elem(Param(False)), "Project Number", "0001", warns)
+    check("Parameter.Set returning false warns",
+          not ok and len(warns) == 1 and "returned false" in warns[0], warns)
+    warns = []
+    ok = pd._set_param_if_writable(Elem(Param(True)), "Project Number", "0001", warns)
+    check("successful parameter write has no warning", ok and warns == [], warns)
+    warns = []
+    pd._set_param_if_writable(Elem(Param(NetError("write failed"))), "Project Number", "0001", warns)
+    check("parameter write exception text is reported",
+          len(warns) == 1 and "write failed" in warns[0], warns)
+
+    class P(object):
+        def DistanceTo(self, other):
+            return 1.0
+
+    class Curve(object):
+        Reference = None
+
+    class Refs(object):
+        Size = 0
+        def Append(self, ref):
+            self.Size += 1
+
+    class Line(object):
+        @staticmethod
+        def CreateBound(a, b):
+            return object()
+
+    class Create(object):
+        def NewDetailCurve(self, view, line):
+            dc = types_namespace()
+            dc.GeometryCurve = Curve()
+            return dc
+        def NewDimension(self, view, line, refs):
+            raise NetError("Revit dimension error")
+
+    def types_namespace():
+        return type("NS", (object,), {})()
+
+    db = types.ModuleType("Autodesk.Revit.DB")
+    db.Line = Line
+    db.ReferenceArray = Refs
+    names = ("Autodesk", "Autodesk.Revit", "Autodesk.Revit.DB")
+    saved = dict((name, sys.modules.get(name)) for name in names)
+    try:
+        sys.modules["Autodesk"] = types.ModuleType("Autodesk")
+        sys.modules["Autodesk.Revit"] = types.ModuleType("Autodesk.Revit")
+        sys.modules["Autodesk.Revit.DB"] = db
+        doc = types_namespace()
+        doc.Create = Create()
+        raised = ""
+        try:
+            pd._add_detail_line_dim(doc, object(), [(P(), P()), (P(), P())], P(), P(),
+                                    [], "Overall length dimension")
+        except RuntimeError as ex:
+            raised = str(ex)
+        check("NewDimension exception raises an error instead of skipping the dimension",
+              "Overall length dimension not created" in raised and "Revit dimension error" in raised,
+              raised)
+    finally:
+        for name in names:
+            if saved[name] is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = saved[name]
+
+
 if __name__ == "__main__":
     test_bd1_plan()
     test_open_point_options()
     test_spacing_check()
     test_drawn_by_and_compat()
     test_qa1_fixes()
+    test_qa2_fixes()
     print("\nFAILURES: {}".format(len(FAILURES)))
     sys.exit(1 if FAILURES else 0)

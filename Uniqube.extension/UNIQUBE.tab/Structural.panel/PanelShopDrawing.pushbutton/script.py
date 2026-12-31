@@ -132,13 +132,13 @@ def main():
     for res in results:
         plan = res["plan"]
         lines.append(
-            "{} -> Sheet {} ({}), View '{}', {} members, total weight {:.2f} kg".format(
+            "{} -> Sheet {} ({}), View '{}', {} members, total weight {}".format(
                 plan["panel_name"],
                 res["sheet_number"],
                 res["sheet_name"],
                 res["view_name"],
                 len(plan["schedule"]["rows"]),
-                plan["schedule"]["total_weight_kg"],
+                plan["schedule"].get("total_weight_text") or u"n/a",
             )
         )
         for w in plan["warnings"]:

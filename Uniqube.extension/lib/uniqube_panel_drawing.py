@@ -20,7 +20,7 @@ import math
 import re
 
 import uniqube_cnc_preview as preview
-from uniqube_text import as_unicode
+from uniqube_text import as_unicode, exception_text
 
 FT_TO_MM = 304.8
 MM_TO_FT = 1.0 / 304.8
@@ -72,6 +72,11 @@ DRAWN_BY_MODE = "truncate"  # "truncate" or "wrap"
 # Default elevation view scale (1:25 matches Dinesh's ILB-4 template sheet).
 DEFAULT_VIEW_SCALE = 25
 ELEVATION_CROP_MARGIN_MM = 350.0
+STUD_DIM_FIRST_OFFSET_MM = 180.0
+STUD_DIM_ROW_SPACING_MM = 120.0
+STUD_DIM_REF_EXTENSION_MM = 40.0
+VIEW_FIT_SCALES = (25, 30, 40, 50, 75, 100, 125, 150, 200, 250, 500, 1000, 2000)
+VIEWPORT_TITLE_ALLOWANCE_MM = 15.0
 
 VERTICAL_STUD_ROLES = ("EV", "SV", "SW", "CR", "SD")
 BLOCKING_ROLES = ("HB", "NOGGIN", "BLOCKING", "SBW", "HDW", "HDD")
@@ -444,6 +449,106 @@ def plan_blocking_span_dims(blocking_dims):
     return spans
 
 
+def cumulative_dim_offset(index):
+    """Distance (mm) above the panel top of cumulative dimension row index."""
+    return STUD_DIM_FIRST_OFFSET_MM + index * STUD_DIM_ROW_SPACING_MM
+
+
+def plan_elevation_crop(min_x, min_y, max_x, max_y, stud_runs, margin=ELEVATION_CROP_MARGIN_MM):
+    """Crop box containing the panel and every stacked cumulative dimension."""
+    top = margin
+    cumulative = [r for r in (stud_runs or []) if r.get("style") == "cumulative"]
+    if cumulative:
+        outermost = cumulative_dim_offset(len(cumulative) - 1) + STUD_DIM_REF_EXTENSION_MM
+        top = max(margin, outermost + margin)
+    return {
+        "min_x": round(min_x - margin, 2),
+        "min_y": round(min_y - margin, 2),
+        "max_x": round(max_x + margin, 2),
+        "max_y": round(max_y + top, 2),
+    }
+
+
+def _clamp_center(center, low, high, size_low, size_high):
+    if center - size_low < low:
+        return low + size_low
+    if center + size_high > high:
+        return high - size_high
+    return center
+
+
+def sheet_drawing_area(sheet_w, sheet_h):
+    """Usable drawing area (left, bottom, right, top) in sheet mm, relative
+    to the sheet's lower-left corner. The right side is the title block."""
+    return (0.04 * sheet_w, 0.04 * sheet_h, 0.79 * sheet_w, 0.96 * sheet_h)
+
+
+def plan_viewport_fit(plan, sheet_w, sheet_h, actual_size=None, current_scale=None):
+    """Choose a scale and centre (sheet mm, relative to sheet origin) so the
+    elevation viewport stays inside the sheet's drawing area.
+
+    actual_size, if given, is the measured viewport (width, height) on paper
+    at current_scale.
+    """
+    crop = plan["crop_box"]
+    model_w = crop["max_x"] - crop["min_x"]
+    model_h = crop["max_y"] - crop["min_y"]
+    start = int(current_scale or plan["settings"]["view_scale"])
+    left, bottom, right, top = sheet_drawing_area(sheet_w, sheet_h)
+    avail_w = max(0.0, right - left)
+    avail_h = max(0.0, top - bottom - VIEWPORT_TITLE_ALLOWANCE_MM)
+    pref_x = sheet_w * 0.78 * 0.56
+    pref_y = sheet_h * 0.45
+
+    def size_at(scale):
+        w = model_w / float(scale)
+        h = model_h / float(scale)
+        if actual_size is not None:
+            # Measured excess over the crop (annotation) is mostly paper size.
+            extra_w = max(0.0, actual_size[0] - model_w / float(start))
+            extra_h = max(0.0, actual_size[1] - model_h / float(start))
+            w = max(w, model_w / float(scale) + extra_w)
+            h = max(h, model_h / float(scale) + extra_h)
+        return w, h
+
+    def fits(scale):
+        w, h = size_at(scale)
+        return w <= avail_w + 1e-6 and h <= avail_h + 1e-6
+
+    chosen = start
+    if not fits(start):
+        chosen = None
+        for candidate in VIEW_FIT_SCALES:
+            if candidate > start and fits(candidate):
+                chosen = candidate
+                break
+    found = chosen is not None
+    if not found:
+        chosen = max([start] + list(VIEW_FIT_SCALES))
+
+    w, h = size_at(chosen)
+    cx = pref_x
+    cy = pref_y
+    if found:
+        cx = _clamp_center(pref_x, left, right, w / 2.0, w / 2.0)
+        cy = _clamp_center(pref_y, bottom + VIEWPORT_TITLE_ALLOWANCE_MM, top,
+                           h / 2.0, h / 2.0)
+    warning = None
+    if not found:
+        warning = ("Elevation viewport does not fit on the sheet even at 1:{}, "
+                   "check the sheet layout.".format(chosen))
+    elif chosen != int(plan["settings"]["view_scale"]) or chosen != start:
+        warning = ("Elevation scale changed from 1:{} to 1:{} to fit the sheet."
+                   .format(int(plan["settings"]["view_scale"]), chosen))
+    return {
+        "scale": chosen,
+        "center": (cx, cy),
+        "size": (w, h),
+        "fits": found,
+        "warning": warning,
+    }
+
+
 def plan_panel_drawing(
     panel_name,
     members,
@@ -680,12 +785,8 @@ def plan_panel_drawing(
             "width_mm": width_mm,
             "height_mm": height_mm,
         },
-        "crop_box": {
-            "min_x": round(min_x - margin, 2),
-            "min_y": round(min_y - margin, 2),
-            "max_x": round(max_x + margin, 2),
-            "max_y": round(max_y + margin, 2),
-        },
+        "crop_box": plan_elevation_crop(min_x, min_y, max_x, max_y,
+                                        stud_dimension_runs, margin),
         "overall_dims": overall_dims,
         "stud_dims": stud_dims,
         "blocking_dims": blocking_dims,
@@ -950,7 +1051,7 @@ def _set_param_if_writable(element, param_name, value, warnings=None):
         p = element.LookupParameter(param_name)
     except Exception as ex:
         _warn(warnings, u"Could not read parameter '{}': {}".format(
-            param_name, as_unicode(ex)))
+            param_name, exception_text(ex)))
         return False
     if p is None:
         return False
@@ -962,11 +1063,15 @@ def _set_param_if_writable(element, param_name, value, warnings=None):
             _warn(warnings, u"Parameter '{}' is not a text parameter; not written".format(
                 param_name))
             return False
-        p.Set(u"{}".format(value))
+        result = p.Set(u"{}".format(value))
+        if result is not None and not result:
+            _warn(warnings, u"Could not write parameter '{}': Revit returned false".format(
+                param_name))
+            return False
         return True
     except Exception as ex:
         _warn(warnings, u"Could not write parameter '{}': {}".format(
-            param_name, as_unicode(ex)))
+            param_name, exception_text(ex)))
         return False
 
 
@@ -1044,8 +1149,7 @@ def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1, warnings=None,
     try:
         dim = doc.Create.NewDimension(view, Line.CreateBound(dim_p0, dim_p1), refs)
     except Exception as ex:
-        _warn(warnings, u"{} not created: {}".format(label, as_unicode(ex)))
-        return None
+        raise RuntimeError(u"{} not created: {}".format(label, exception_text(ex)))
     if dim is None:
         _warn(warnings, u"{} not created: Revit returned no dimension".format(label))
     return dim
@@ -1101,10 +1205,10 @@ def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
             # One separate dimension per stud, each starting at the panel
             # start, stacked upward so every value reads from the start.
             for idx, run in enumerate(runs):
-                base = max_y + 180.0 + idx * 120.0
+                base = max_y + cumulative_dim_offset(idx)
                 _add_detail_line_dim(
                     doc, view,
-                    vrefs(run["refs"], base - 140.0, base + 40.0),
+                    vrefs(run["refs"], base - 140.0, base + STUD_DIM_REF_EXTENSION_MM),
                     pt(run["refs"][0], base), pt(run["refs"][-1], base),
                     warnings, u"Stud dimension from start to {} mm".format(
                         run["refs"][-1]),
@@ -1268,6 +1372,93 @@ def _sheet_placement_points(sheet):
     sched_pt = XYZ(min_u + draw_w * 0.16, max_v - h * 0.22, 0.0)
     elev_pt = XYZ(min_u + draw_w * 0.56, min_v + h * 0.45, 0.0)
     return sched_pt, elev_pt
+
+
+def _sheet_bounds_ft(sheet):
+    try:
+        outline = sheet.Outline
+        return outline.Min.U, outline.Min.V, outline.Max.U, outline.Max.V
+    except Exception:
+        return 0.0, 0.0, 420.0 * MM_TO_FT, 297.0 * MM_TO_FT
+
+
+def _fit_elevation_on_sheet(doc, sheet, view, plan, warnings):
+    """Scale the elevation to the sheet before placing it. Returns its centre."""
+    from Autodesk.Revit.DB import XYZ
+
+    min_u, min_v, max_u, max_v = _sheet_bounds_ft(sheet)
+    fit = plan_viewport_fit(plan, (max_u - min_u) * FT_TO_MM, (max_v - min_v) * FT_TO_MM)
+    try:
+        if int(view.Scale) != fit["scale"]:
+            view.Scale = fit["scale"]
+            doc.Regenerate()
+    except Exception as ex:
+        _warn(warnings, u"Could not change elevation scale to 1:{}: {}".format(
+            fit["scale"], exception_text(ex)))
+        return _sheet_placement_points(sheet)[1]
+    _warn(warnings, fit["warning"]) if fit["warning"] else None
+    plan["settings"]["view_scale"] = fit["scale"]
+    return XYZ(min_u + fit["center"][0] * MM_TO_FT,
+               min_v + fit["center"][1] * MM_TO_FT, 0.0)
+
+
+def _check_placed_viewport(doc, sheet, viewport, view, plan, warnings):
+    """Check the placed viewport's actual extent and rescale or warn."""
+    from Autodesk.Revit.DB import XYZ
+
+    requested = plan["settings"]["view_scale"]
+    try:
+        min_u, min_v, max_u, max_v = _sheet_bounds_ft(sheet)
+        sheet_w = (max_u - min_u) * FT_TO_MM
+        sheet_h = (max_v - min_v) * FT_TO_MM
+        left, bottom, right, top = sheet_drawing_area(sheet_w, sheet_h)
+        for attempt in range(3):
+            doc.Regenerate()
+            box = viewport.GetBoxOutline()
+            x0 = (box.MinimumPoint.X - min_u) * FT_TO_MM
+            y0 = (box.MinimumPoint.Y - min_v) * FT_TO_MM
+            x1 = (box.MaximumPoint.X - min_u) * FT_TO_MM
+            y1 = (box.MaximumPoint.Y - min_v) * FT_TO_MM
+            try:
+                label = viewport.GetLabelOutline()
+                if label is not None:
+                    x0 = min(x0, (label.MinimumPoint.X - min_u) * FT_TO_MM)
+                    y0 = min(y0, (label.MinimumPoint.Y - min_v) * FT_TO_MM)
+                    x1 = max(x1, (label.MaximumPoint.X - min_u) * FT_TO_MM)
+                    y1 = max(y1, (label.MaximumPoint.Y - min_v) * FT_TO_MM)
+            except Exception:
+                pass
+            tol = 0.5
+            if (x0 >= left - tol and y0 >= bottom - tol
+                    and x1 <= right + tol and y1 <= top + tol):
+                return
+            w = (box.MaximumPoint.X - box.MinimumPoint.X) * FT_TO_MM
+            h = (box.MaximumPoint.Y - box.MinimumPoint.Y) * FT_TO_MM
+            fit = plan_viewport_fit(plan, sheet_w, sheet_h, actual_size=(w, h),
+                                    current_scale=int(view.Scale))
+            if not fit["fits"]:
+                _warn(warnings, fit["warning"])
+                return
+            if int(view.Scale) != fit["scale"]:
+                view.Scale = fit["scale"]
+                plan["settings"]["view_scale"] = fit["scale"]
+                _warn(warnings, u"Elevation scale changed from 1:{} to 1:{} to fit the sheet."
+                      .format(requested, fit["scale"]))
+            viewport.SetBoxCenter(XYZ(min_u + fit["center"][0] * MM_TO_FT,
+                                      min_v + fit["center"][1] * MM_TO_FT, 0.0))
+        doc.Regenerate()
+        box = viewport.GetBoxOutline()
+        x0 = (box.MinimumPoint.X - min_u) * FT_TO_MM
+        y0 = (box.MinimumPoint.Y - min_v) * FT_TO_MM
+        x1 = (box.MaximumPoint.X - min_u) * FT_TO_MM
+        y1 = (box.MaximumPoint.Y - min_v) * FT_TO_MM
+        if x0 < left - 0.5 or y0 < bottom - 0.5 or x1 > right + 0.5 or y1 > top + 0.5:
+            _warn(warnings, u"Elevation viewport extends outside the sheet drawing area; check the sheet layout.")
+        else:
+            _warn(warnings, u"Elevation viewport or its title may extend outside the sheet drawing area; check the sheet layout.")
+    except Exception as ex:
+        _warn(warnings, u"Could not verify elevation viewport fit: {}".format(
+            exception_text(ex)))
 
 
 def status_is_committed(status, committed=None):
@@ -1456,10 +1647,12 @@ def create_panel_shop_drawing(
                     if p_drawn.IsReadOnly:
                         _warn(op_warnings, u"'Drawn By' is read-only; not written")
                     else:
-                        p_drawn.Set(plan["drawn_by"])
+                        result = p_drawn.Set(plan["drawn_by"])
+                        if result is not None and not result:
+                            _warn(op_warnings, u"Could not write 'Drawn By': Revit returned false")
             except Exception as ex:
                 _warn(op_warnings, u"Could not write 'Drawn By': {}".format(
-                    as_unicode(ex)))
+                    exception_text(ex)))
 
             # Populate sheet parameters only where they exist and are writable
             for param_name, val in plan["title_block_params"].items():
@@ -1484,7 +1677,9 @@ def create_panel_shop_drawing(
 
             sched_pt, elev_pt = _sheet_placement_points(sheet)
             Viewport.Create(doc, sheet.Id, sched_view.Id, sched_pt)
-            Viewport.Create(doc, sheet.Id, elev_view.Id, elev_pt)
+            elev_pt = _fit_elevation_on_sheet(doc, sheet, elev_view, plan, op_warnings)
+            elev_viewport = Viewport.Create(doc, sheet.Id, elev_view.Id, elev_pt)
+            _check_placed_viewport(doc, sheet, elev_viewport, elev_view, plan, op_warnings)
             require_committed(
                 t2.Commit(), u"Create panel shop drawing sheet", committed_status
             )
