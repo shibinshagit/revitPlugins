@@ -27,19 +27,20 @@ MM_TO_FT = 1.0 / 304.8
 STEEL_DENSITY_KG_M3 = 7850.0
 
 # ---------------------------------------------------------------------------
-# Configurable settings — open points awaiting Dinesh's confirmation
+# Configurable settings
 # ---------------------------------------------------------------------------
 
-# Open point 1 (awaiting Dinesh): how vertical studs are dimensioned from the
+# Confirmed by Dinesh (Dec 31, 2026): how vertical studs are dimensioned from the
 # panel start point.
 #   "positions" -> cumulative distance from panel start (X = 0) to each stud web
 #   "lengths"   -> each stud's own cut length
 STUD_DIM_MODE = "positions"
 
-# Open point 2 (awaiting Dinesh): drop the panel prefix (e.g. "BD1-") from
+# Confirmed by Dinesh (Dec 31, 2026): drop the panel prefix (e.g. "BD1-") from
 # member tags so tags display "E1", "E2", "S1".."S6", "TBOT1", "TTOP1".
 STRIP_PANEL_PREFIX = True
 
+# Confirmed by Dinesh (Dec 31, 2026): cumulative from the start point.
 # Stud position dimension style (only used when STUD_DIM_MODE = "positions").
 #   "cumulative" -> one separate dimension per stud, each from the panel start
 #                   point to that stud's web, so every printed value is the
@@ -48,12 +49,22 @@ STRIP_PANEL_PREFIX = True
 #                   between neighbouring references, not the distance from start.
 STUD_DIM_STYLE = "cumulative"
 
-# Open point 3 (awaiting Dinesh): which title-block / sheet parameter receives
+# Confirmed by Dinesh (Dec 31, 2026): which title-block / sheet parameter receives
 # the panel name (e.g. "BD-1").
-#   "Sheet Name"   -> sets Sheet Name and Elevation view name (default; keeps
-#                     the building's Project Name intact)
-#   "Project Name" -> also writes the panel name to Project Name on the sheet
+#   "Sheet Name"   -> sets Sheet Name; the panel name also appears in the
+#                     Elevation view name and title (default)
+#   "Project Name" -> legacy option; the project name is now controlled by
+#                     PROJECT_NAME below
 PANEL_NAME_FIELD = "Sheet Name"
+
+# Confirmed by Dinesh (Dec 31, 2026): project name written to Project
+# Information > Project Name. An existing different project name is kept.
+PROJECT_NAME = "007"
+
+# Assumption: Dinesh asked for sheet number 1 but did not say how further
+# panels are numbered. Each new panel sheet takes the first free positive
+# integer: "1", "2", "3", ...
+SHEET_NUMBER_START = 1
 
 # Assumption (awaiting Dinesh): minimum allowed centre-to-centre spacing (mm)
 # between adjacent vertical studs / end studs.
@@ -77,6 +88,26 @@ STUD_DIM_ROW_SPACING_MM = 120.0
 STUD_DIM_REF_EXTENSION_MM = 40.0
 VIEW_FIT_SCALES = (25, 30, 40, 50, 75, 100, 125, 150, 200, 250, 500, 1000, 2000)
 VIEWPORT_TITLE_ALLOWANCE_MM = 15.0
+
+# Overall dimension offset, measured from the panel edge, so the dimension
+# clears the bottom-track and left-hand member tags.
+OVERALL_DIM_OFFSET_MM = 340.0
+
+# Estimated paper sizes used to stagger nearby member tags.
+TAG_CHAR_WIDTH_PAPER_MM = 2.0
+TAG_HEIGHT_PAPER_MM = 4.0
+TAG_TIER_STEP_PAPER_MM = 5.0
+# Three tiers first; dense clusters may use further tiers.
+TAG_TIERS = (0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5)
+
+# Annotation categories hidden in the new elevation view only.
+HIDDEN_ELEVATION_CATEGORIES = (
+    ("OST_Levels", "Levels"),
+    ("OST_Grids", "Grids"),
+    ("OST_Sections", "Sections"),
+    ("OST_Callouts", "Callouts"),
+    ("OST_Elevations", "Elevations"),
+)
 
 VERTICAL_STUD_ROLES = ("EV", "SV", "SW", "CR", "SD")
 BLOCKING_ROLES = ("HB", "NOGGIN", "BLOCKING", "SBW", "HDW", "HDD")
@@ -454,17 +485,28 @@ def cumulative_dim_offset(index):
     return STUD_DIM_FIRST_OFFSET_MM + index * STUD_DIM_ROW_SPACING_MM
 
 
-def plan_elevation_crop(min_x, min_y, max_x, max_y, stud_runs, margin=ELEVATION_CROP_MARGIN_MM):
+def plan_elevation_crop(min_x, min_y, max_x, max_y, stud_runs, margin=ELEVATION_CROP_MARGIN_MM,
+                        tags=None, scale=DEFAULT_VIEW_SCALE):
     """Crop box containing the panel and every stacked cumulative dimension."""
     top = margin
     cumulative = [r for r in (stud_runs or []) if r.get("style") == "cumulative"]
     if cumulative:
         outermost = cumulative_dim_offset(len(cumulative) - 1) + STUD_DIM_REF_EXTENSION_MM
         top = max(margin, outermost + margin)
+    overall = max(margin, OVERALL_DIM_OFFSET_MM + 150.0)
+    left = overall
+    bottom = overall
+    right = margin
+    for tag in tags or []:
+        if not tag.get("tag"):
+            continue
+        w, h = tag_size_mm(tag["tag"], scale)
+        left = max(left, min_x - tag["anchor_x"] + w / 2.0 + h)
+        right = max(right, tag["anchor_x"] + w / 2.0 - max_x + h)
     return {
-        "min_x": round(min_x - margin, 2),
-        "min_y": round(min_y - margin, 2),
-        "max_x": round(max_x + margin, 2),
+        "min_x": round(min_x - left, 2),
+        "min_y": round(min_y - bottom, 2),
+        "max_x": round(max_x + right, 2),
         "max_y": round(max_y + top, 2),
     }
 
@@ -549,6 +591,110 @@ def plan_viewport_fit(plan, sheet_w, sheet_h, actual_size=None, current_scale=No
     }
 
 
+def plan_sheet_number(existing_numbers, preferred=None):
+    """Return a unique plain integer sheet number and an optional warning.
+
+    Starts at SHEET_NUMBER_START (or an explicit positive integer preferred
+    number) and takes the first free integer. Existing sheets are never renamed.
+    """
+    used = set()
+    for number in existing_numbers or []:
+        if number is not None:
+            used.add(as_unicode(number).strip())
+    start = SHEET_NUMBER_START
+    if preferred is not None:
+        text = as_unicode(preferred).strip()
+        if not re.match(r"^[1-9][0-9]*$", text):
+            raise ValueError("Sheet number must be a positive integer: {}".format(text))
+        start = int(text)
+    number = start
+    while as_unicode(u"{}".format(number)) in used:
+        number += 1
+    warning = None
+    if number != start:
+        warning = u"Sheet number {} is already used; new sheet uses {}.".format(
+            start, number)
+    return {"sheet_number": u"{}".format(number), "warning": warning}
+
+
+def plan_project_name(current, desired=None):
+    """Decide whether Project Information > Project Name may be written."""
+    target = as_unicode(PROJECT_NAME if desired is None else desired).strip()
+    current_text = as_unicode(current).strip()
+    if not target:
+        return {"write": False, "value": current_text, "warning": None}
+    if not current_text or current_text == target:
+        return {"write": True, "value": target, "warning": None}
+    return {
+        "write": False,
+        "value": current_text,
+        "warning": (u"Project Name is '{}'; left unchanged instead of writing '{}', "
+                    u"because it appears on every sheet.".format(current_text, target)),
+    }
+
+
+def tag_size_mm(text, scale):
+    """Estimated model size (width, height) of a horizontal member tag."""
+    count = max(1, len(as_unicode(text)))
+    return (count * TAG_CHAR_WIDTH_PAPER_MM * float(scale),
+            TAG_HEIGHT_PAPER_MM * float(scale))
+
+
+def _tag_overlap(a, b, scale):
+    aw, ah = tag_size_mm(a["tag"], scale)
+    bw, bh = tag_size_mm(b["tag"], scale)
+    # Member tags are centred on their anchor.
+    distance = abs(a["anchor_x"] - b["anchor_x"])
+    horizontal = distance < (aw + bw) / 2.0
+    vertical = abs(a["anchor_y"] - b["anchor_y"]) < (ah + bh) / 2.0
+    return vertical and horizontal
+
+
+def plan_tag_positions(tags, scale, bounds=None):
+    """Stagger colliding tags vertically. Keeps input order.
+
+    When bounds are given, tags at the panel's left and right edges are moved
+    inward so they do not run into the outer dimension lines.
+    """
+    result = [dict(t) for t in tags]
+    step = TAG_TIER_STEP_PAPER_MM * float(scale)
+    order = sorted(range(len(result)),
+                   key=lambda i: (result[i]["anchor_x"], -result[i]["anchor_y"], i))
+    placed = []
+    unresolved = []
+    for i in order:
+        tag = result[i]
+        tag["tier"] = 0
+        if not tag.get("tag"):
+            continue
+        original_x = tag.get("base_x", tag["anchor_x"])
+        original_y = tag.get("base_y", tag["anchor_y"])
+        tag["base_x"] = original_x
+        tag["base_y"] = original_y
+        tag["anchor_x"] = original_x
+        if bounds is not None:
+            w, h = tag_size_mm(tag["tag"], scale)
+            lo = bounds[0] + w / 2.0 + h / 2.0
+            hi = bounds[1] - w / 2.0 - h / 2.0
+            if lo <= hi:
+                tag["anchor_x"] = round(min(max(original_x, lo), hi), 2)
+        best = None
+        for tier in TAG_TIERS:
+            candidate = dict(tag)
+            candidate["anchor_y"] = round(original_y + tier * step, 2)
+            candidate["tier"] = tier
+            hits = sum(1 for other in placed if _tag_overlap(candidate, other, scale))
+            if best is None or hits < best[0]:
+                best = (hits, candidate)
+            if hits == 0:
+                break
+        result[i] = best[1]
+        placed.append(best[1])
+        if best[0]:
+            unresolved.append(best[1]["tag"])
+    return result, unresolved
+
+
 def plan_panel_drawing(
     panel_name,
     members,
@@ -565,6 +711,7 @@ def plan_panel_drawing(
     crop_margin_mm=None,
     drawn_by_max_chars=None,
     drawn_by_mode=None,
+    existing_sheet_numbers=None,
 ):
     """Build a complete, Revit-independent fabrication shop drawing plan.
 
@@ -704,6 +851,10 @@ def plan_panel_drawing(
     # 5. Member schedule (top-left of sheet): label, length, weight, total weight
     schedule_rows = []
     warnings = []
+    tags, unresolved_tags = plan_tag_positions(tags, scale, (min_x, max_x))
+    if unresolved_tags:
+        warnings.append(u"Member tags may still overlap after staggering: {}".format(
+            u", ".join(unresolved_tags)))
     total_length_mm = 0.0
     total_weight_kg = 0.0
     any_estimated = False
@@ -754,9 +905,13 @@ def plan_panel_drawing(
         warnings.append(prob["text"])
 
     # 7. Sheet, view, and title-block metadata (with Drawn-by overflow fix)
-    resolved_sheet_number = (
-        clean_panel if sheet_number is None else u"{}".format(sheet_number).strip()
-    ) or clean_panel
+    numbering = plan_sheet_number(
+        existing_sheet_numbers,
+        preferred=None if sheet_number is None else sheet_number,
+    )
+    resolved_sheet_number = numbering["sheet_number"]
+    if numbering["warning"]:
+        warnings.append(numbering["warning"])
     resolved_sheet_name = clean_panel
     resolved_view_name = u"Elevation - {}".format(clean_panel)
     formatted_drawn_by = format_drawn_by(drawn_by, max_chars=db_max, mode=db_mode)
@@ -786,7 +941,7 @@ def plan_panel_drawing(
             "height_mm": height_mm,
         },
         "crop_box": plan_elevation_crop(min_x, min_y, max_x, max_y,
-                                        stud_dimension_runs, margin),
+                                        stud_dimension_runs, margin, tags, scale),
         "overall_dims": overall_dims,
         "stud_dims": stud_dims,
         "blocking_dims": blocking_dims,
@@ -892,6 +1047,14 @@ def find_title_block_type(doc, family_name=None, hints=None):
 
 WEIGHT_PARAM_NAME = "Weight"
 
+# Built-in parameters that can carry a structural member's weight. The data
+# type decides whether the value is per metre or a total.
+BUILTIN_WEIGHT_PARAMS = (
+    "STRUCTURAL_SECTION_NOMINAL_WEIGHT",
+    "STRUCTURAL_WEIGHT",
+    "FABRICATION_PART_WEIGHT",
+)
+
 
 def kg_per_m_from_param(param, is_double=None, data_type=None, is_valid_unit=None,
                         convert_from_internal=None, units=None):
@@ -934,38 +1097,133 @@ def kg_per_m_from_param(param, is_double=None, data_type=None, is_valid_unit=Non
     return 0.0
 
 
-def weight_kg_from_weight_params(instance_param, type_param, length_mm, **conv):
-    """Member weight (kg) = weight per metre x length (m).
+def weight_kg_from_param(param, length_mm, **conv):
+    """Member weight in kg from a per-metre or total-mass parameter, else None.
 
-    Instance 'Weight' first, then the type's 'Weight' (as Master Panel List).
+    kg/m and kgf/m are multiplied by length. kg and kgf are already totals.
+    Other data types are ignored. Text is accepted only with an explicit unit.
+    """
+    if param is None or not getattr(param, "HasValue", False):
+        return None
+    try:
+        storage = param.StorageType.ToString()
+    except Exception:
+        storage = ""
+    if storage == "String":
+        try:
+            text = as_unicode(param.AsString()).strip().lower()
+        except Exception:
+            return None
+        text = text.replace(u" ", u"")
+        m = re.match(r"^([0-9]+(?:\.[0-9]+)?)(kgf/m|kg/m|kgf|kg)$", text)
+        if not m:
+            return None
+        value = float(m.group(1))
+        if value <= 0:
+            return None
+        if m.group(2).endswith("/m"):
+            return value * float(length_mm) / 1000.0
+        return value
+
+    per_m = kg_per_m_from_param(param, **conv)
+    if per_m > 0:
+        return per_m * float(length_mm) / 1000.0
+
+    total_conv = dict(conv)
+    if not conv:
+        from Autodesk.Revit.DB import UnitTypeId, UnitUtils
+
+        total_units = (UnitTypeId.Kilograms,
+                       getattr(UnitTypeId, "KilogramsForce", UnitTypeId.Kilograms))
+        total_conv = dict(
+            data_type=lambda p: p.Definition.GetDataType(),
+            is_valid_unit=UnitUtils.IsValidUnit,
+            convert_from_internal=UnitUtils.ConvertFromInternalUnits,
+            units=total_units,
+        )
+    else:
+        total_conv["units"] = total_conv.pop("total_units", ())
+        if not total_conv["units"]:
+            return None
+    total = kg_per_m_from_param(param, **total_conv)
+    return total if total > 0 else None
+
+
+def weight_kg_from_weight_params(instance_param, type_param, length_mm, **conv):
+    """Member weight (kg): instance 'Weight' first, then the type's 'Weight'.
+
     Returns (weight_kg, source) with source 'instance' / 'type', or (None, None).
     """
-    per_m = kg_per_m_from_param(instance_param, **conv)
-    source = "instance"
-    if per_m <= 0:
-        per_m = kg_per_m_from_param(type_param, **conv)
-        source = "type"
-    if per_m <= 0:
-        return None, None
-    return per_m * (float(length_mm) / 1000.0), source
+    weight = weight_kg_from_param(instance_param, length_mm, **conv)
+    if weight is not None:
+        return weight, "instance"
+    weight = weight_kg_from_param(type_param, length_mm, **conv)
+    if weight is not None:
+        return weight, "type"
+    return None, None
+
+
+def _weight_param_candidates(element, builtin_only=False, builtin=None):
+    """Named Weight parameters (including duplicates), or built-in ones."""
+    out = []
+    if element is None:
+        return out
+    if not builtin_only:
+        try:
+            p = element.LookupParameter(WEIGHT_PARAM_NAME)
+            if p is not None:
+                out.append(p)
+        except Exception:
+            pass
+        try:
+            for p in element.GetParameters(WEIGHT_PARAM_NAME):
+                if p is not None:
+                    out.append(p)
+        except Exception:
+            pass
+        return out
+    if builtin is None:
+        from Autodesk.Revit.DB import BuiltInParameter
+        builtin = BuiltInParameter
+    for name in BUILTIN_WEIGHT_PARAMS:
+        bip = getattr(builtin, name, None)
+        if bip is None:
+            continue
+        try:
+            p = element.get_Parameter(bip)
+            if p is not None:
+                out.append(p)
+        except Exception:
+            pass
+    return out
 
 
 def _extract_revit_member_weight_kg(doc, element, length_mm):
     """Member weight (kg) from Revit 'Weight' (instance, then type), else None.
 
-    'Weight' is per metre, so it is converted to kg/m and multiplied by the
-    member length. The ambiguous type parameter 'W' is not used.
+    Named Weight parameters take priority over built-in weight parameters.
+    None makes the planner estimate the weight and label it '(est.)'.
+    The ambiguous type parameter 'W' is not used.
     """
     try:
-        inst = element.LookupParameter(WEIGHT_PARAM_NAME)
-        typ = None
+        owners = [element]
         et = doc.GetElement(element.GetTypeId())
+        if et is None:
+            et = getattr(element, "Symbol", None)
         if et is not None:
-            typ = et.LookupParameter(WEIGHT_PARAM_NAME)
-        weight, _source = weight_kg_from_weight_params(inst, typ, length_mm)
-        return weight
+            owners.append(et)
+        for builtin_only in (False, True):
+            for owner in owners:
+                for p in _weight_param_candidates(owner, builtin_only=builtin_only):
+                    try:
+                        weight = weight_kg_from_param(p, length_mm)
+                    except Exception:
+                        weight = None
+                    if weight is not None and weight > 0:
+                        return weight
     except Exception:
-        return None
+        pass
+    return None
 
 
 def _unique_view_name(doc, base_name):
@@ -985,21 +1243,13 @@ def _unique_view_name(doc, base_name):
     return u"{} ({})".format(base_name, suffix)
 
 
-def _unique_sheet_number(doc, base_number):
+def _existing_sheet_numbers(doc):
     from Autodesk.Revit.DB import FilteredElementCollector, ViewSheet
 
-    existing = set()
-    for s in FilteredElementCollector(doc).OfClass(ViewSheet):
-        try:
-            existing.add(s.SheetNumber)
-        except Exception:
-            pass
-    if base_number not in existing:
-        return base_number
-    suffix = 2
-    while u"{}-{}".format(base_number, suffix) in existing:
-        suffix += 1
-    return u"{}-{}".format(base_number, suffix)
+    existing = []
+    for sheet in FilteredElementCollector(doc).OfClass(ViewSheet):
+        existing.append(sheet.SheetNumber)
+    return existing
 
 
 def _local_to_world_xyz(origin, ux, uy, z0_mm, lx_mm, ly_mm, depth_offset_mm=0.0):
@@ -1122,6 +1372,107 @@ def _create_elevation_view(doc, plan, origin, ux, uy, z0_mm, max_depth_mm):
     return view
 
 
+def hide_annotation_categories(doc, view, categories=None, warnings=None):
+    """Hide datum and view-marker categories in this new view only."""
+    if categories is None:
+        from Autodesk.Revit.DB import BuiltInCategory
+        categories = BuiltInCategory
+    for name, label in HIDDEN_ELEVATION_CATEGORIES:
+        try:
+            bic = getattr(categories, name)
+            cid = None
+            try:
+                cat = doc.Settings.Categories.get_Item(bic)
+                if cat is not None:
+                    cid = cat.Id
+            except Exception:
+                cid = None
+            if cid is None:
+                from Autodesk.Revit.DB import ElementId
+                cid = ElementId(bic)
+            if not view.CanCategoryBeHidden(cid):
+                _warn(warnings, u"{} cannot be hidden in the new elevation view.".format(label))
+                continue
+            view.SetCategoryHidden(cid, True)
+        except Exception as ex:
+            _warn(warnings, u"Could not hide {} in the new elevation view: {}".format(
+                label, exception_text(ex)))
+
+
+def _project_name_parameter(doc):
+    info = doc.ProjectInformation
+    p = None
+    try:
+        from Autodesk.Revit.DB import BuiltInParameter
+        p = info.get_Parameter(BuiltInParameter.PROJECT_NAME)
+    except Exception:
+        p = None
+    if p is None and info is not None:
+        p = info.LookupParameter("Project Name")
+    return p
+
+
+def apply_project_name(param, warnings):
+    """Apply PROJECT_NAME to the project-name parameter inside an open
+    transaction. Returns the effective project name."""
+    if param is None:
+        _warn(warnings, u"Project Information has no Project Name parameter; not written.")
+        return u""
+    try:
+        current = param.AsString() if param.HasValue else u""
+        decision = plan_project_name(current)
+        if not decision["write"]:
+            if decision["warning"]:
+                _warn(warnings, decision["warning"])
+            return decision["value"]
+        if param.IsReadOnly:
+            _warn(warnings, u"Project Name is read-only; not written.")
+            return as_unicode(current)
+        result = param.Set(decision["value"])
+        if result is None or not result:
+            _warn(warnings, u"Could not write Project Name: Revit returned false.")
+            return as_unicode(current)
+        return decision["value"]
+    except Exception as ex:
+        _warn(warnings, u"Could not write Project Name: {}".format(exception_text(ex)))
+        return u""
+
+
+def _sync_sheet_project_name(element, planned, effective, warnings):
+    """Fill a separate sheet/title-block Project Name parameter only when it
+    exists, without overwriting another project name."""
+    try:
+        p = element.LookupParameter("Project Name")
+    except Exception as ex:
+        _warn(warnings, u"Could not read parameter 'Project Name': {}".format(
+            exception_text(ex)))
+        return False
+    if p is None:
+        return False
+    value = effective or planned
+    if not value:
+        return False
+    try:
+        current = as_unicode(p.AsString()).strip() if p.HasValue else u""
+        if current == value:
+            return True
+    except Exception:
+        pass
+    if p.IsReadOnly:
+        # A read-only copy linked to Project Information is expected.
+        return False
+    try:
+        current = as_unicode(p.AsString()).strip() if p.HasValue else u""
+    except Exception as ex:
+        _warn(warnings, u"Could not read parameter 'Project Name': {}".format(
+            exception_text(ex)))
+        return False
+    if current and current != value:
+        _warn(warnings, u"Sheet or title-block Project Name is '{}'; left unchanged.".format(current))
+        return False
+    return _set_param_if_writable(element, "Project Name", value, warnings)
+
+
 def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1, warnings=None,
                         label=u"dimension"):
     """Create detail-line reference curves and a linear dimension between them.
@@ -1151,13 +1502,13 @@ def _add_detail_line_dim(doc, view, ref_segments, dim_p0, dim_p1, warnings=None,
     except Exception as ex:
         raise RuntimeError(u"{} not created: {}".format(label, exception_text(ex)))
     if dim is None:
-        _warn(warnings, u"{} not created: Revit returned no dimension".format(label))
+        raise RuntimeError(u"{} not created: Revit returned no dimension".format(label))
     return dim
 
 
-def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
+def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm, tag_notes=None):
     """Draw dimensions and tags. Returns a list of warning strings."""
-    from Autodesk.Revit.DB import TextNote, TextNoteOptions
+    from Autodesk.Revit.DB import HorizontalTextAlignment, TextNote, TextNoteOptions
 
     warnings = []
     ext = plan["extents"]
@@ -1173,19 +1524,20 @@ def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
     def hrefs(ys, x_a, x_b):
         return [(pt(x_a, y), pt(x_b, y)) for y in ys]
 
-    # 1. Overall length dimension (below bottom track)
+    # 1. Overall length dimension (below bottom track, clear of its tag)
+    off = OVERALL_DIM_OFFSET_MM
     _add_detail_line_dim(
         doc, view,
-        vrefs([min_x, max_x], min_y - 40.0, min_y - 220.0),
-        pt(min_x, min_y - 180.0), pt(max_x, min_y - 180.0),
+        vrefs([min_x, max_x], min_y - 40.0, min_y - off - 40.0),
+        pt(min_x, min_y - off), pt(max_x, min_y - off),
         warnings, u"Overall length dimension",
     )
 
-    # 2. Overall height dimension (left of left end stud)
+    # 2. Overall height dimension (left of left end stud, clear of its tags)
     _add_detail_line_dim(
         doc, view,
-        hrefs([min_y, max_y], min_x - 40.0, min_x - 220.0),
-        pt(min_x - 180.0, min_y), pt(min_x - 180.0, max_y),
+        hrefs([min_y, max_y], min_x - 40.0, min_x - off - 40.0),
+        pt(min_x - off, min_y), pt(min_x - off, max_y),
         warnings, u"Overall height dimension",
     )
 
@@ -1252,17 +1604,41 @@ def _annotate_elevation_view(doc, view, plan, origin, ux, uy, z0_mm):
     # 5. Label-only member tags (TextNote fallback guarantees exact short labels)
     note_type_id = _default_text_note_type_id(doc)
     opts = TextNoteOptions(note_type_id)
-    for tag in plan["tags"]:
+    opts.HorizontalAlignment = HorizontalTextAlignment.Center
+    plan["tags_scale"] = plan["settings"]["view_scale"]
+    for idx, tag in enumerate(plan["tags"]):
         if not tag["tag"]:
             continue
-        TextNote.Create(
+        note = TextNote.Create(
             doc,
             view.Id,
             pt(tag["anchor_x"], tag["anchor_y"]),
             tag["tag"],
             opts,
         )
+        if tag_notes is not None:
+            tag_notes.append((idx, note))
     return warnings
+
+
+def _relayout_tag_notes(plan, view, tag_notes, origin, ux, uy, z0_mm, warnings):
+    """Restagger tags if fitting the sheet changed the elevation scale."""
+    scale = int(view.Scale)
+    if not tag_notes or scale == int(plan.get("tags_scale", scale)):
+        return
+    ext = plan["extents"]
+    tags, unresolved = plan_tag_positions(
+        plan["tags"], scale, (ext["min_x"], ext["max_x"]))
+    for idx, note in tag_notes:
+        tag = tags[idx]
+        note.Coord = _local_to_world_xyz(
+            origin, ux, uy, z0_mm, tag["anchor_x"], tag["anchor_y"])
+    plan["tags"] = tags
+    plan["tags_scale"] = scale
+    prefix = u"Member tags may still overlap after staggering:"
+    plan["warnings"] = [w for w in plan["warnings"] if not w.startswith(prefix)]
+    if unresolved:
+        _warn(plan["warnings"], u"{} {}".format(prefix, u", ".join(unresolved)))
 
 
 def _create_schedule_drafting_view(doc, plan):
@@ -1619,9 +1995,12 @@ def create_panel_shop_drawing(
             elev_view = _create_elevation_view(
                 doc, plan, origin, ux, uy, z0_mm, max_depth_mm
             )
+            tag_notes = []
             op_warnings.extend(
-                _annotate_elevation_view(doc, elev_view, plan, origin, ux, uy, z0_mm) or []
+                _annotate_elevation_view(doc, elev_view, plan, origin, ux, uy, z0_mm,
+                                         tag_notes=tag_notes) or []
             )
+            hide_annotation_categories(doc, elev_view, warnings=op_warnings)
             sched_view = _create_schedule_drafting_view(doc, plan)
             require_committed(
                 t1.Commit(), u"Create panel elevation and schedule", committed_status
@@ -1636,9 +2015,18 @@ def create_panel_shop_drawing(
         t2.Start()
         t2_done = False
         try:
+            # Read existing numbers before creating the sheet: Revit gives a
+            # newly created sheet a temporary number of its own.
+            numbering = plan_sheet_number(_existing_sheet_numbers(doc))
+            plan["sheet_number"] = numbering["sheet_number"]
+            existing_warning = numbering["warning"]
+            if existing_warning and existing_warning not in plan["warnings"]:
+                _warn(op_warnings, existing_warning)
             sheet = ViewSheet.Create(doc, tb_symbol.Id)
-            sheet.SheetNumber = _unique_sheet_number(doc, plan["sheet_number"])
+            sheet.SheetNumber = numbering["sheet_number"]
             sheet.Name = plan["sheet_name"]
+
+            effective_project = apply_project_name(_project_name_parameter(doc), op_warnings)
 
             # Apply formatted Drawn By via BuiltInParameter (prevents overflow)
             try:
@@ -1655,9 +2043,13 @@ def create_panel_shop_drawing(
                     exception_text(ex)))
 
             # Populate sheet parameters only where they exist and are writable
-            for param_name, val in plan["title_block_params"].items():
+            sheet_params = dict(plan["title_block_params"])
+            sheet_params["Project Name"] = effective_project
+            for param_name, val in sheet_params.items():
                 if param_name == "Sheet Name":
                     sheet.Name = u"{}".format(val)
+                elif param_name == "Project Name":
+                    _sync_sheet_project_name(sheet, val, effective_project, op_warnings)
                 else:
                     _set_param_if_writable(sheet, param_name, val, op_warnings)
 
@@ -1669,8 +2061,10 @@ def create_panel_shop_drawing(
                 .ToElements()
             )
             for tb_inst in tb_instances:
-                for param_name, val in plan["title_block_params"].items():
-                    if param_name != "Sheet Name":
+                for param_name, val in sheet_params.items():
+                    if param_name == "Project Name":
+                        _sync_sheet_project_name(tb_inst, val, effective_project, op_warnings)
+                    elif param_name != "Sheet Name":
                         _set_param_if_writable(tb_inst, param_name, val, op_warnings)
 
             doc.Regenerate()
@@ -1680,6 +2074,8 @@ def create_panel_shop_drawing(
             elev_pt = _fit_elevation_on_sheet(doc, sheet, elev_view, plan, op_warnings)
             elev_viewport = Viewport.Create(doc, sheet.Id, elev_view.Id, elev_pt)
             _check_placed_viewport(doc, sheet, elev_viewport, elev_view, plan, op_warnings)
+            _relayout_tag_notes(plan, elev_view, tag_notes, origin, ux, uy, z0_mm,
+                                op_warnings)
             require_committed(
                 t2.Commit(), u"Create panel shop drawing sheet", committed_status
             )

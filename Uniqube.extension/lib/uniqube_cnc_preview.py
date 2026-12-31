@@ -11,6 +11,7 @@ from __future__ import print_function
 
 import math
 import re
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
 DEFAULT_FLANGE_MM = 41.15
 _FIXED_FIELDS = 12
@@ -21,6 +22,17 @@ _STATION_TOL_MM = 0.01
 # wall studs / end studs. Assumption: 100.0 mm until Dinesh confirms the shop
 # minimum (awaiting Dinesh).
 MIN_STUD_SPACING_MM = 100.0
+# Assumption, awaiting Dinesh: exempt a doubled back-to-back pair from the
+# minimum-spacing warning only when both members have the same role, are at
+# the same jamb, and are touching or about one section width apart centre to
+# centre (for example SW-L1-1 / SW-L2-1 at 41.15 mm). Pairs with different
+# roles, such as SW-R2-1 and E2, still produce a warning.
+DOUBLED_STUD_RULE = {
+    "role": "SW",
+    "tolerance_mm": 5.0,
+}
+_JAMB_LABEL_RE = re.compile(
+    r"(?:^|[-_])SW[-_]?([LR])[0-9]*(?:[-_]([0-9]+))?$", re.IGNORECASE)
 STUD_SPACING_ROLES = ("EV", "SV", "SW", "CR", "SD")
 
 COVER_ROLES = ("TBOT", "TTOP", "BOTTOMCHORD", "TOPCHORD")
@@ -56,11 +68,71 @@ def fmt(value):
     return "0.00" if text == "-0.00" else text
 
 
-def fmt_spacing(value):
-    """Spacing warnings keep hundredths of a millimetre (e.g. 73.43), so a
-    close pair is never rounded to a misleading whole or tenth value."""
-    text = "{:.2f}".format(round(value + 1e-9, 2))
-    return "0.00" if text == "-0.00" else text
+def _spacing_decimal(value):
+    return Decimal(str(float(value)))
+
+
+def fmt_spacing(value, limit=None):
+    """Spacing in millimetres, normally two decimals (e.g. 73.43).
+
+    When the value is actually below limit but two-decimal rounding would
+    make it look equal to limit (99.995 against 100.00), show enough decimals
+    to keep the two values distinct.
+    """
+    try:
+        d = _spacing_decimal(value)
+    except (InvalidOperation, ValueError, TypeError):
+        return str(value)
+
+    def render(number, digits):
+        q = Decimal("1").scaleb(-digits)
+        rounded = number.quantize(q, rounding=ROUND_HALF_UP)
+        text = "{:.{}f}".format(rounded, digits)
+        return text[1:] if text.startswith("-") and rounded == 0 else text
+
+    text = render(d, 2)
+    if limit is not None:
+        lim = _spacing_decimal(limit)
+        if d < lim:
+            digits = 2
+            while digits < 9 and Decimal(text) >= Decimal(render(lim, digits)):
+                digits += 1
+                text = render(d, digits)
+    return text
+
+
+def spacing_below_minimum(spacing, minimum):
+    """Compare actual distances; 99.995 mm is below 100.00 mm."""
+    return _spacing_decimal(spacing) < _spacing_decimal(minimum) - Decimal("0.000001")
+
+
+def _jamb_side(label):
+    match = _JAMB_LABEL_RE.search(label or "")
+    if not match:
+        return None
+    # Unprefixed panel identifier, jamb side and opening number.
+    return (label[:match.start()].upper(), match.group(1).upper(), match.group(2) or "")
+
+
+def is_doubled_stud_pair(a, b, spacing):
+    """True for an assumed back-to-back doubled stud pair (DOUBLED_STUD_RULE)."""
+    rule = DOUBLED_STUD_RULE
+    role_a = (a.get("role") or "").strip().upper()
+    role_b = (b.get("role") or "").strip().upper()
+    if role_a != role_b or role_a != rule["role"]:
+        return False
+    side_a = _jamb_side(a.get("label") or "")
+    side_b = _jamb_side(b.get("label") or "")
+    if side_a is None or side_a != side_b:
+        return False
+    width_a = float(a.get("flange") or DEFAULT_FLANGE_MM)
+    width_b = float(b.get("flange") or DEFAULT_FLANGE_MM)
+    nominal = (width_a + width_b) / 2.0
+    tolerance = float(rule["tolerance_mm"])
+    spacing = abs(float(spacing))
+    touching = spacing <= tolerance
+    one_width = abs(spacing - nominal) <= tolerance
+    return touching or one_width
 
 
 def fmt_overall(value):
@@ -337,14 +409,16 @@ def check_stud_spacing(components, min_spacing=MIN_STUD_SPACING_MM):
             spacing = abs(xc_b - xc_a)
             if comp_a.get("label") == comp_b.get("label") and spacing < 1e-3:
                 break
-            if spacing < float(min_spacing) - 1e-6:
+            if is_doubled_stud_pair(comp_a, comp_b, spacing):
+                break
+            if spacing_below_minimum(spacing, min_spacing):
                 found.append(
                     _problem(
                         WARNING,
                         u"{} and {}: stud spacing {} mm is below minimum {} mm".format(
                             comp_a.get("label"),
                             comp_b.get("label"),
-                            fmt_spacing(spacing),
+                            fmt_spacing(spacing, min_spacing),
                             fmt_spacing(min_spacing),
                         ),
                         comp_b.get("index"),

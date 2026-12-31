@@ -263,9 +263,32 @@ def exception_text(ex):
                 parts.append(as_unicode(im))
     except Exception:
         pass
+    parts = [part for part in parts if part]
     if not parts:
+        fallback = u""
         try:
-            parts.append(as_unicode(ex))
+            fallback = as_unicode(str(ex))
         except Exception:
-            parts.append(u"Unknown error")
+            fallback = u""
+        if not fallback:
+            collected = []
+            try:
+                for arg in (getattr(ex, "args", ()) or ()):
+                    try:
+                        item = as_unicode(arg)
+                        if not item and arg is not None:
+                            item = u"{}".format(arg)
+                    except Exception:
+                        item = u""
+                    if item:
+                        collected.append(item)
+            except Exception:
+                pass
+            fallback = u" | ".join(collected)
+        if not fallback:
+            try:
+                fallback = as_unicode(ex)
+            except Exception:
+                fallback = u""
+        parts.append(fallback or u"Unknown error")
     return ascii_message(u" | ".join(parts))
