@@ -66,7 +66,7 @@ public abstract class CommandBase : IExternalCommand
         td.Show();
     }
 
-    protected static void Commit(Document doc, string name, Action action)
+    public static void Commit(Document doc, string name, Action action)
     {
         using var t = new Transaction(doc, name);
         var opts = t.GetFailureHandlingOptions();

@@ -9,12 +9,13 @@ import os
 import shutil
 import tempfile
 import sys
+import time
 
 from pyrevit import revit, forms, script
 from uniqube_text import ascii_message, as_unicode, exception_text, safe_traceback
 
 logger = script.get_logger()
-PUBLISH_BUILD = "2026-12-24a"
+PUBLISH_BUILD = "2026-12-25a"
 
 DISCIPLINE_OPTIONS = [
     "Architecture",
@@ -262,6 +263,67 @@ def run_publish(target="local"):
         _run_publish_inner(t, dialog_title, progress_title, target_label)
     except Exception as ex:
         _report_failure(ex, dialog_title)
+
+
+def _document_locked(ex):
+    text = exception_text(ex).lower()
+    return (
+        "cannot modify the document" in text
+        or "read-only external command" in text
+        or "temporarily disabled" in text
+    )
+
+
+def _wake_revit():
+    """Let Revit leave license idle before the next document write."""
+    try:
+        from System.Windows.Threading import (
+            Dispatcher,
+            DispatcherFrame,
+            DispatcherPriority,
+        )
+
+        frame = DispatcherFrame()
+
+        def _stop():
+            frame.Continue = False
+
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, _stop)
+        Dispatcher.PushFrame(frame)
+    except Exception:
+        pass
+    time.sleep(0.4)
+
+
+def _bind_project(doc, project_id, api_url):
+    """Write the Uniqube project id, retrying if Revit is briefly read-only."""
+    import uniqube_project_store
+    from Autodesk.Revit.DB import Transaction
+
+    last = None
+    for attempt in range(6):
+        tx = Transaction(doc, "Bind Uniqube Project")
+        try:
+            tx.Start()
+        except Exception as ex:
+            last = ex
+            if not _document_locked(ex) or attempt == 5:
+                raise
+            _wake_revit()
+            continue
+        try:
+            uniqube_project_store.set_binding(doc, project_id, api_url)
+            tx.Commit()
+            return
+        except Exception as ex:
+            if tx.HasStarted():
+                tx.RollBack()
+            last = ex
+            if not _document_locked(ex) or attempt == 5:
+                raise
+            _wake_revit()
+    if last:
+        raise last
 
 
 def _run_publish_inner(t, dialog_title, progress_title, target_label):
@@ -617,25 +679,36 @@ def _run_publish_inner(t, dialog_title, progress_title, target_label):
 
             pb.update_progress(65, 100)
             _status("Stage 6/6: server job {} processing".format(job_id))
-            status = uniqube_client.wait_for_job(api_url, token, job_id)
+
+            def _job_poll(job_status):
+                pb.update_progress(80, 100)
+                _status(
+                    "Stage 6/6: server job {} {}".format(
+                        job_id, job_status or "processing"
+                    )
+                )
+
+            status = uniqube_client.wait_for_job(
+                api_url, token, job_id, on_poll=_job_poll
+            )
             pb.update_progress(95, 100)
 
             if status.get("status") != "completed":
                 raise Exception(status.get("error") or status.get("message") or "Publish failed")
 
             out_project_id = status.get("projectId") or (status.get("projectData") or {}).get("id")
+            bind_error = None
             if out_project_id:
-                from Autodesk.Revit.DB import Transaction
-
-                tx_bind = Transaction(doc, "Bind Uniqube Project")
-                tx_bind.Start()
+                _wake_revit()
                 try:
-                    uniqube_project_store.set_binding(doc, out_project_id, api_url)
-                    tx_bind.Commit()
-                except Exception:
-                    if tx_bind.HasStarted():
-                        tx_bind.RollBack()
-                    raise
+                    _bind_project(doc, out_project_id, api_url)
+                except Exception as bind_ex:
+                    bind_error = bind_ex
+                    _warn(
+                        "Project {} uploaded, but the local binding was not saved: {}".format(
+                            out_project_id, exception_text(bind_ex)
+                        )
+                    )
 
             summaries = status.get("remapSummaries") or []
             summary_txt = "\n".join(
@@ -652,6 +725,12 @@ def _run_publish_inner(t, dialog_title, progress_title, target_label):
                     for s in summaries
                 ]
             )
+            bind_note = ""
+            if bind_error:
+                bind_note = (
+                    "\n\nThe upload finished, but this file could not save "
+                    "the project binding. Publish again to store it."
+                )
             forms.alert(
                 "Publish complete ({})\n\n"
                 "Discipline: {}\n"
@@ -659,7 +738,7 @@ def _run_publish_inner(t, dialog_title, progress_title, target_label):
                 "Drawings uploaded: {}\n"
                 "API: {}\n"
                 "Open project:\n{}/projects/{}\n\n"
-                "{}".format(
+                "{}{}".format(
                     target_label,
                     discipline,
                     out_project_id,
@@ -668,6 +747,7 @@ def _run_publish_inner(t, dialog_title, progress_title, target_label):
                     frontend_url.rstrip("/"),
                     out_project_id,
                     summary_txt or status.get("message", ""),
+                    bind_note,
                 ),
                 title=dialog_title,
             )

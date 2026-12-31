@@ -47,6 +47,12 @@ public sealed class DesignFile
     public IReadOnlyList<GablePost> GablePosts { get; private init; } = [];
     public bool CornerDouble { get; private init; }
     public int BracedBays { get; private init; }
+    public double RoofRodDia { get; private init; } = 16;
+    public double WallRodDia { get; private init; } = 16;
+    public int RoofBracePanels { get; private init; } = 2;
+    public int WallTiers { get; private init; } = 2;
+    /// <summary>Designed by the UQ Builder engine (engine block), with its pass/fail state.</summary>
+    public bool IsEngine => Root.TryGetProperty("engine", out _);
 
     public IReadOnlyDictionary<string, Section> Sel { get; private init; } = new Dictionary<string, Section>();
     public IReadOnlyList<string> Fails { get; private init; } = [];
@@ -96,12 +102,18 @@ public sealed class DesignFile
         var posts = new List<GablePost>();
         bool cornerDouble = false;
         int nb = 1;
+        double roofRod = 16, wallRod = 16;
         if (r.TryGetProperty("gable", out var gable))
         {
             if (gable.TryGetProperty("posts", out var ps))
                 foreach (var p in ps.EnumerateArray()) posts.Add(new GablePost(Num(p, "x"), Num(p, "h")));
             if (gable.TryGetProperty("corner", out var c) && c.TryGetProperty("double", out var dbl)) cornerDouble = dbl.ValueKind == JsonValueKind.True;
-            if (gable.TryGetProperty("bracing", out var b)) nb = (int)Num(b, "nb", 1);
+            if (gable.TryGetProperty("bracing", out var b))
+            {
+                nb = (int)Num(b, "nb", 1);
+                if (b.TryGetProperty("roof", out var rr)) roofRod = Num(rr, "d", 16);
+                if (b.TryGetProperty("wall", out var wr)) wallRod = Num(wr, "d", 16);
+            }
         }
         var fails = new List<string>();
         if (r.TryGetProperty("fails", out var f) && f.ValueKind == JsonValueKind.Array)
@@ -118,7 +130,8 @@ public sealed class DesignFile
             NPurlins = (int)Num(geo, "nP"), PurlinSpacingM = Num(geo, "pSp"),
             GirtsM = geo.GetProperty("girts").EnumerateArray().Select(x => x.GetDouble()).ToList(),
             EndFramesPerEnd = (int)Num(ez, "perEnd"), NEnd = (int)Num(ez, "nEnd"), NInt = (int)Num(ez, "nInt"),
-            GablePosts = posts, CornerDouble = cornerDouble, BracedBays = nb,
+            GablePosts = posts, CornerDouble = cornerDouble, BracedBays = nb, RoofRodDia = roofRod, WallRodDia = wallRod,
+            RoofBracePanels = (int)Num(inp, "roofBracePanels", 2), WallTiers = (int)Num(inp, "wallTiers", 2),
             Sel = sel, Fails = fails,
         };
     }

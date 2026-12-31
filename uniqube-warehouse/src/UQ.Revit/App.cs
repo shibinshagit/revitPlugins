@@ -24,35 +24,11 @@ public sealed class App : IExternalApplication
                 Image = Icon(glyph, colour, 16),
             };
 
-        var navy = Color.FromRgb(0x11, 0x18, 0x27);
-        var blue = Color.FromRgb(0x1D, 0x4E, 0xD8);
-        var green = Color.FromRgb(0x15, 0x80, 0x3D);
-        var amber = Color.FromRgb(0xB4, 0x53, 0x09);
-
-        var design = app.CreateRibbonPanel(Tab, "Design");
-        design.AddItem(B("UQ_New", "New\nbuilding", typeof(Commands.NewBuildingCommand),
-            "Type the spans, length, bay, eave height and wind: the whole building is generated and built (preliminary sections).\nRun again to change the dimensions.", "NB", blue));
-        design.AddItem(B("UQ_Import", "Import\ndesign", typeof(Commands.ImportDesignCommand),
-            "Reads the design tool's checked design file (fd_*.json), validates it and creates the grids and levels. Needed for Release.", "IN", navy));
-        design.AddItem(B("UQ_Build", "Build /\nUpdate", typeof(Commands.BuildCommand),
-            "Creates or updates every frame member, plate and base from the design. Unchanged elements are left alone.", "BU", blue));
-
-        var check = app.CreateRibbonPanel(Tab, "Check");
-        check.AddItem(B("UQ_Check", "Check", typeof(Commands.CheckCommand),
-            "Runs every rule (R01 to R19) and the plate clash check; select the elements each fault points at.", "CK", green));
-        check.AddStackedItems(
-            B("UQ_Holes", "Hole preview", typeof(Commands.HolePreviewCommand), "Shows every hole coloured by gauge line, without adding elements.", "HP", green),
-            B("UQ_HolesOff", "Clear preview", typeof(Commands.ClearPreviewCommand), "Hides the hole preview.", "X", Colors.Gray));
-
-        var prod = app.CreateRibbonPanel(Tab, "Production");
-        prod.AddItem(B("UQ_Release", "Release", typeof(Commands.ReleaseCommand),
-            "Runs Check and writes the production files, lists, plates, labels and the coordination model into a new release folder.", "RE", amber));
-        prod.AddItem(B("UQ_Log", "Production\nlog", typeof(Commands.ProductionLogCommand),
-            "Reads the line's production log and marks the members made, with coil numbers.", "PL", amber));
-
-        var setup = app.CreateRibbonPanel(Tab, "Setup");
-        setup.AddItem(B("UQ_Settings", "Settings", typeof(Commands.SettingsCommand),
-            $"Release folder, line folder, catalogue and production options.\nUQ Builder {Version}", "ST", Colors.DimGray));
+        var panel = app.CreateRibbonPanel(Tab, "UNIQUBE");
+        panel.AddItem(B("UQ_Warehouse", "Warehouse", typeof(Commands.WarehouseCommand),
+            "Enter the client's building (span, length, eave, bay, wind and sections): the plug-in designs it to ASCE 7-16 / AISI S100 / AISC 360, " +
+            "models every frame, purlin, girt, plate, bolt and rod, checks it, makes the shop drawings and schedules, writes the CNC files " +
+            $"and the UNIQUBE OS hand-off.\nUQ Builder {Version}", "UQ", Color.FromRgb(0x1C, 0x6E, 0x9E)));
         return Result.Succeeded;
     }
 

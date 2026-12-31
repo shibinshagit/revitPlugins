@@ -343,8 +343,13 @@ def create_station_share(api_url, token, page_path, title=None, hours=24):
     return data
 
 
-def wait_for_job(api_url, token, job_id, timeout_sec=3600, poll_sec=3):
-    """Poll GET /api/revit/publish-status/:jobId until completed/failed."""
+def wait_for_job(api_url, token, job_id, timeout_sec=3600, poll_sec=3, on_poll=None):
+    """Poll GET /api/revit/publish-status/:jobId until completed/failed.
+
+    on_poll(status) runs after each check so the Revit command can refresh
+    its progress window. A silent wait lets Revit enter license idle, and
+    the document then refuses the project-binding write.
+    """
     _ensure_tls()
     url = api_url.rstrip("/") + "/api/revit/publish-status/" + str(job_id)
     deadline = time.time() + timeout_sec
@@ -366,7 +371,21 @@ def wait_for_job(api_url, token, job_id, timeout_sec=3600, poll_sec=3):
             raise Exception("Status poll failed: {}".format(err or str(ex)))
 
         status = last.get("status")
+        if on_poll:
+            try:
+                on_poll(status)
+            except Exception:
+                pass
         if status in ("completed", "failed"):
             return last
-        time.sleep(poll_sec)
+        waited = 0.0
+        while waited < poll_sec:
+            step = 0.5 if poll_sec > 0.5 else poll_sec
+            time.sleep(step)
+            waited += step
+            if on_poll:
+                try:
+                    on_poll(status)
+                except Exception:
+                    pass
     raise Exception("Publish timed out. Last status: {}".format(last))

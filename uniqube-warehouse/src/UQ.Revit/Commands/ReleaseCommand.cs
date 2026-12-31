@@ -4,6 +4,7 @@ using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using UQ.Core.Export;
+using UQ.Core.Rules;
 using Level = UQ.Core.Rules.Level;
 
 namespace UQ.Revit.Commands;
@@ -15,11 +16,42 @@ public sealed class ReleaseCommand : CommandBase
 {
     protected override string Title => "Release";
 
+    public sealed record Outcome(ReleaseResult Release, string Rev, string Copied, int Warnings);
+
     protected override Result Run(UIDocument uidoc, Log log)
     {
         var doc = uidoc.Document;
-        if (!Session.HasDesign(doc)) throw new Refusal("No design file imported.", "Run Import design, Build / Update and Check first.");
-        var s = Settings.Load();
+        var o = Execute(doc, Settings.Load(), log, warnings =>
+        {
+            var td = new TaskDialog("UQ Builder")
+            {
+                MainInstruction = $"Accept {warnings.Count} warnings for this release?",
+                MainContent = string.Join("\n", warnings.Take(25).Select(f => f.ToString())),
+                FooterText = "Accepted warnings are written into release.json with your user name.",
+                CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
+            };
+            return td.Show() == TaskDialogResult.Yes;
+        });
+        if (o is null) return Result.Cancelled;
+
+        var done = new TaskDialog("UQ Builder")
+        {
+            MainInstruction = $"{o.Release.Folder} released",
+            MainContent = $"{o.Release.Files.Count} files in\n{o.Release.Folder}{o.Copied}\n\nThe production files were read back from disk and pass the line rules (R02 to R07, R19).",
+            CommonButtons = TaskDialogCommonButtons.Close,
+        };
+        done.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Open the release folder");
+        if (done.Show() == TaskDialogResult.CommandLink1) OpenFolder(o.Release.Folder);
+        return Result.Succeeded;
+    }
+
+    public static void OpenFolder(string folder) =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+
+    /// <summary>The release: refusals as <see cref="Refusal"/>, null when the warnings are not accepted. Runs in the caller's transaction group.</summary>
+    public static Outcome? Execute(Document doc, Settings s, Log log, Func<List<Fault>, bool> acceptWarnings)
+    {
+        if (!Session.HasDesign(doc)) throw new Refusal("No design in this model.", "Run the design and build the model first.");
         var pi = Session.ProjectInfo(doc);
 
         string last = Storage.Read(pi, Storage.Building, "LastCheck");
@@ -33,17 +65,7 @@ public sealed class ReleaseCommand : CommandBase
         if (errors.Count > 0)
             throw new Refusal($"Check has {errors.Count} errors.", string.Join("\n", errors.Take(40).Select(f => f.ToString())));
         var warnings = faults.Where(f => f.Level == Level.Warning).ToList();
-        if (warnings.Count > 0)
-        {
-            var td = new TaskDialog("UQ Builder")
-            {
-                MainInstruction = $"Accept {warnings.Count} warnings for this release?",
-                MainContent = string.Join("\n", warnings.Take(25).Select(f => f.ToString())),
-                FooterText = "Accepted warnings are written into release.json with your user name.",
-                CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No,
-            };
-            if (td.Show() != TaskDialogResult.Yes) return Result.Cancelled;
-        }
+        if (warnings.Count > 0 && !acceptWarnings(warnings)) return null;
 
         var b = Session.Model(doc, s);
         string root = Session.ReleaseRoot(doc, s);
@@ -68,7 +90,7 @@ public sealed class ReleaseCommand : CommandBase
             Storage.Set(pi, Storage.Building, new Dictionary<string, string> { ["Releases"] = (history.Length > 0 ? history + "\n" : "") + entry });
             foreach (var (_, ds) in ModelSync.Existing(doc))
             {
-                if (Storage.Read(ds, Storage.Element, "Kind") != "member") continue;
+                if (Storage.Read(ds, Storage.Element, "Kind") is not ("member" or "rod")) continue;
                 SharedParams.Set(ds, "UQ_Revision", rev);
                 if (SharedParams.Get(ds, "UQ_Status") is "" or "MODELLED") SharedParams.Set(ds, "UQ_Status", "RELEASED");
             }
@@ -94,17 +116,7 @@ public sealed class ReleaseCommand : CommandBase
                 log.Line(copied.Trim());
             }
         }
-
-        var done = new TaskDialog("UQ Builder")
-        {
-            MainInstruction = $"{b.Design.Job} {rev} released",
-            MainContent = $"{r.Files.Count} files in\n{r.Folder}{copied}\n\nThe production files were read back from disk and pass the line rules (R02 to R07, R19).",
-            CommonButtons = TaskDialogCommonButtons.Close,
-        };
-        done.AddCommandLink(TaskDialogCommandLinkId.CommandLink1, "Open the release folder");
-        if (done.Show() == TaskDialogResult.CommandLink1)
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{r.Folder}\"") { UseShellExecute = true });
-        return Result.Succeeded;
+        return new Outcome(r, rev, copied, warnings.Count);
     }
 
     static IEnumerable<string> Ifc(Document doc, string folder, string job, Log log)
