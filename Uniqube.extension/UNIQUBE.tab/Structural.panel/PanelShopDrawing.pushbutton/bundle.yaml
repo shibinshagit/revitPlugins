@@ -1,0 +1,6 @@
+title: "Panel Shop\nDrawing"
+tooltip: >-
+  Generate a complete panel fabrication shop drawing sheet (elevation with
+  overall, web-referenced stud, and horizontal blocking dimensions, label-only
+  tags, and top-left member weight schedule) on the UniQube/Eurocon title block.
+author: Uniqube

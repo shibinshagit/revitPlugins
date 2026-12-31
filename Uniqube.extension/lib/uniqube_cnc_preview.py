@@ -11,11 +11,29 @@ from __future__ import print_function
 
 import math
 import re
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 
 DEFAULT_FLANGE_MM = 41.15
 _FIXED_FIELDS = 12
 _LENGTH_TOL_MM = 1.5
 _STATION_TOL_MM = 0.01
+
+# Minimum allowed centre-to-centre spacing (mm) between adjacent vertical
+# wall studs / end studs. Assumption: 100.0 mm until Dinesh confirms the shop
+# minimum (awaiting Dinesh).
+MIN_STUD_SPACING_MM = 100.0
+# Assumption, awaiting Dinesh: exempt a doubled back-to-back pair from the
+# minimum-spacing warning only when both members have the same role, are at
+# the same jamb, and are touching or about one section width apart centre to
+# centre (for example SW-L1-1 / SW-L2-1 at 41.15 mm). Pairs with different
+# roles, such as SW-R2-1 and E2, still produce a warning.
+DOUBLED_STUD_RULE = {
+    "role": "SW",
+    "tolerance_mm": 5.0,
+}
+_JAMB_LABEL_RE = re.compile(
+    r"(?:^|[-_])SW[-_]?([LR])[0-9]*(?:[-_]([0-9]+))?$", re.IGNORECASE)
+STUD_SPACING_ROLES = ("EV", "SV", "SW", "CR", "SD")
 
 COVER_ROLES = ("TBOT", "TTOP", "BOTTOMCHORD", "TOPCHORD")
 WALL_TRACK_ROLES = ("TBOT", "TTOP")
@@ -48,6 +66,73 @@ def fmt(value):
     """Two decimals, the way the CSV writes numbers."""
     text = "{:.2f}".format(round(value + 1e-9, 2))
     return "0.00" if text == "-0.00" else text
+
+
+def _spacing_decimal(value):
+    return Decimal(str(float(value)))
+
+
+def fmt_spacing(value, limit=None):
+    """Spacing in millimetres, normally two decimals (e.g. 73.43).
+
+    When the value is actually below limit but two-decimal rounding would
+    make it look equal to limit (99.995 against 100.00), show enough decimals
+    to keep the two values distinct.
+    """
+    try:
+        d = _spacing_decimal(value)
+    except (InvalidOperation, ValueError, TypeError):
+        return str(value)
+
+    def render(number, digits):
+        q = Decimal("1").scaleb(-digits)
+        rounded = number.quantize(q, rounding=ROUND_HALF_UP)
+        text = "{:.{}f}".format(rounded, digits)
+        return text[1:] if text.startswith("-") and rounded == 0 else text
+
+    text = render(d, 2)
+    if limit is not None:
+        lim = _spacing_decimal(limit)
+        if d < lim:
+            digits = 2
+            while digits < 9 and Decimal(text) >= Decimal(render(lim, digits)):
+                digits += 1
+                text = render(d, digits)
+    return text
+
+
+def spacing_below_minimum(spacing, minimum):
+    """Compare actual distances; 99.995 mm is below 100.00 mm."""
+    return _spacing_decimal(spacing) < _spacing_decimal(minimum) - Decimal("0.000001")
+
+
+def _jamb_side(label):
+    match = _JAMB_LABEL_RE.search(label or "")
+    if not match:
+        return None
+    # Unprefixed panel identifier, jamb side and opening number.
+    return (label[:match.start()].upper(), match.group(1).upper(), match.group(2) or "")
+
+
+def is_doubled_stud_pair(a, b, spacing):
+    """True for an assumed back-to-back doubled stud pair (DOUBLED_STUD_RULE)."""
+    rule = DOUBLED_STUD_RULE
+    role_a = (a.get("role") or "").strip().upper()
+    role_b = (b.get("role") or "").strip().upper()
+    if role_a != role_b or role_a != rule["role"]:
+        return False
+    side_a = _jamb_side(a.get("label") or "")
+    side_b = _jamb_side(b.get("label") or "")
+    if side_a is None or side_a != side_b:
+        return False
+    width_a = float(a.get("flange") or DEFAULT_FLANGE_MM)
+    width_b = float(b.get("flange") or DEFAULT_FLANGE_MM)
+    nominal = (width_a + width_b) / 2.0
+    tolerance = float(rule["tolerance_mm"])
+    spacing = abs(float(spacing))
+    touching = spacing <= tolerance
+    one_width = abs(spacing - nominal) <= tolerance
+    return touching or one_width
 
 
 def fmt_overall(value):
@@ -226,6 +311,7 @@ def parse_program(text):
         _check_component(comp, problems)
 
     _check_labels(components, problems)
+    _check_stud_spacing(components, problems)
     if not components:
         problems.append(_problem(ERROR, u"No COMPONENT rows in the program"))
     return {"job": job, "components": components, "problems": problems}
@@ -285,6 +371,66 @@ def _check_labels(components, problems):
                 comp["row"],
             )
         )
+
+
+def check_stud_spacing(components, min_spacing=MIN_STUD_SPACING_MM):
+    """Return warning problems for adjacent vertical studs closer than min_spacing.
+
+    Measured centre-to-centre along the panel X axis between upright wall
+    members whose vertical spans overlap (so cripples stacked above/below an
+    opening do not falsely trigger). Exact duplicate rows already flagged by
+    _check_labels are skipped to avoid duplicate warnings.
+    """
+    verticals = []
+    for comp in components:
+        role = (comp.get("role") or "").upper()
+        if role not in STUD_SPACING_ROLES:
+            continue
+        if is_flat_strap(comp):
+            continue
+        if abs(comp.get("ux", 0.0)) >= 0.2 or abs(comp.get("uy", 0.0)) <= 0.8:
+            continue
+        xc = 0.5 * (comp["x0"] + comp["x1"])
+        y_lo = min(comp["y0"], comp["y1"])
+        y_hi = max(comp["y0"], comp["y1"])
+        verticals.append((xc, y_lo, y_hi, comp))
+
+    verticals.sort(key=lambda item: (item[0], item[3].get("row") or 0))
+
+    found = []
+    for idx in range(len(verticals) - 1):
+        xc_a, y_lo_a, y_hi_a, comp_a = verticals[idx]
+        # Compare against the next vertically overlapping stud to the right.
+        for nxt in range(idx + 1, len(verticals)):
+            xc_b, y_lo_b, y_hi_b, comp_b = verticals[nxt]
+            overlap = min(y_hi_a, y_hi_b) - max(y_lo_a, y_lo_b)
+            if overlap <= 1.0:
+                continue
+            spacing = abs(xc_b - xc_a)
+            if comp_a.get("label") == comp_b.get("label") and spacing < 1e-3:
+                break
+            if is_doubled_stud_pair(comp_a, comp_b, spacing):
+                break
+            if spacing_below_minimum(spacing, min_spacing):
+                found.append(
+                    _problem(
+                        WARNING,
+                        u"{} and {}: stud spacing {} mm is below minimum {} mm".format(
+                            comp_a.get("label"),
+                            comp_b.get("label"),
+                            fmt_spacing(spacing, min_spacing),
+                            fmt_spacing(min_spacing),
+                        ),
+                        comp_b.get("index"),
+                        comp_b.get("row"),
+                    )
+                )
+            break
+    return found
+
+
+def _check_stud_spacing(components, problems, min_spacing=MIN_STUD_SPACING_MM):
+    problems.extend(check_stud_spacing(components, min_spacing=min_spacing))
 
 
 # --- geometry ---------------------------------------------------------------
